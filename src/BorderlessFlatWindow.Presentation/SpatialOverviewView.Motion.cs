@@ -23,6 +23,7 @@ public sealed partial class SpatialOverviewView
     private Image? focusImage;
     private ScaleTransform? focusScale;
     private TranslateTransform? focusOffset;
+    private readonly TranslateTransform footerSlide = new();
     private RectD focusFrom, focusTo;
     public event Action<double>? Frame;
 
@@ -53,9 +54,26 @@ public sealed partial class SpatialOverviewView
             // The core transition only plans the remaining distance/duration.
             // WPF owns runtime progress; there is no second elapsed-time clock.
             var plan = motion.Retarget(open, 0, milliseconds);
+            if (open)
+            {
+                var adornerMs = transitionStyle switch
+                {
+                    BorderlessFlatWindow.Application.Preferences.TransitionEffectKind.Iris => Math.Max(plan.Duration, 640),
+                    BorderlessFlatWindow.Application.Preferences.TransitionEffectKind.Decode => Math.Max(plan.Duration, 720),
+                    _ => Math.Clamp(plan.Duration, 180, 340)
+                };
+                transitionAdorner.Play(transitionStyle, palette, allowAnimation: true, duration: adornerMs);
+            }
+            else
+                transitionAdorner.Stop();
             Animate(content, UIElement.OpacityProperty, plan.From, plan.To, plan.Duration);
             Animate(blurred, UIElement.OpacityProperty, plan.From, plan.To, plan.Duration);
             Animate(sharp, UIElement.OpacityProperty, 1 - plan.From, 1 - plan.To, plan.Duration);
+            if (footerShell is not null)
+            {
+                footerShell.RenderTransform = footerSlide;
+                Animate(footerSlide, TranslateTransform.YProperty, (1 - plan.From) * 14, (1 - plan.To) * 14, plan.Duration);
+            }
             if (focusScale is not null && focusOffset is not null)
             {
                 Animate(focusScale, ScaleTransform.ScaleXProperty, ZoomX(plan.From), ZoomX(plan.To), plan.Duration);
@@ -88,7 +106,9 @@ public sealed partial class SpatialOverviewView
         var current = Position;
         if (frameHandler is not null) CompositionTarget.Rendering -= frameHandler;
         frameHandler = null; motionGeneration++; motion.Reset(current);
+        transitionAdorner.Stop();
         content.BeginAnimation(UIElement.OpacityProperty, null); blurred.BeginAnimation(UIElement.OpacityProperty, null); sharp.BeginAnimation(UIElement.OpacityProperty, null);
+        footerSlide.BeginAnimation(TranslateTransform.YProperty, null);
         focusScale?.BeginAnimation(ScaleTransform.ScaleXProperty, null); focusScale?.BeginAnimation(ScaleTransform.ScaleYProperty, null);
         focusOffset?.BeginAnimation(TranslateTransform.XProperty, null); focusOffset?.BeginAnimation(TranslateTransform.YProperty, null);
         SetPosition(current);
@@ -96,6 +116,11 @@ public sealed partial class SpatialOverviewView
     private void SetPosition(double value)
     {
         content.Opacity = blurred.Opacity = value; sharp.Opacity = 1 - value;
+        if (footerShell is not null)
+        {
+            footerShell.RenderTransform = footerSlide;
+            footerSlide.Y = (1 - value) * 14;
+        }
         if (focusScale is not null && focusOffset is not null) { focusScale.ScaleX = ZoomX(value); focusScale.ScaleY = ZoomY(value); focusOffset.X = X(value); focusOffset.Y = Y(value); }
     }
     private static BitmapSource Upload(Bitmap source)

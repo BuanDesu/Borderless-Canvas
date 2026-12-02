@@ -1,6 +1,8 @@
-using BorderlessFlatWindow.Application.Preferences;
-using BorderlessFlatWindow.Windows;
 using BorderlessFlatWindow.Application.Navigation;
+using BorderlessFlatWindow.Application.Preferences;
+using BorderlessFlatWindow.Presentation.Audio;
+using BorderlessFlatWindow.Presentation.DesignSystem;
+using BorderlessFlatWindow.Windows;
 
 namespace BorderlessFlatWindow.App;
 
@@ -12,15 +14,37 @@ internal sealed partial class ManagedCanvasControl
     private readonly List<(ToolStripMenuItem Item, Func<KeyChord> Chord)> keyHints = [];
     private ToolStripMenuItem KeyMenu(string text, Func<KeyChord> chord, EventHandler action)
     { var item = new ToolStripMenuItem(text, null, action); keyHints.Add((item, chord)); return item; }
+
     private void RefreshKeyHints()
     {
         foreach (var (item, chord) in keyHints) item.ShortcutKeyDisplayString = GlobalNavigationInput.Describe(chord());
-        if (overviewKeyButton is { } button) hints.SetToolTip(button, "空间总览 · Tab / " + GlobalNavigationInput.Describe(preferredBindings.Overview));
-        hints.SetToolTip(layoutButton, "开启或关闭当前区域的自动平铺");
     }
-    private Control? overviewKeyButton;
+
     private bool applyingPreferences;
     private bool editingSettings;
+    private bool wallpaperColorsChecked = true;
+    private bool overviewAnimationChecked = true;
+    private bool shortcutContextChecked = true;
+    private TransitionEffectKind transitionStyle = TransitionEffectKind.Scan;
+    private bool showPrologueChecked = true;
+    private bool wallpaperPortalsChecked = true;
+    private bool soundEnabledChecked = true;
+    private double soundVolumeValue = 0.7;
+
+    internal bool OverviewAnimationChecked => overviewAnimationChecked;
+    internal bool ShortcutContextChecked => shortcutContextChecked;
+    internal TransitionEffectKind TransitionStyle => transitionStyle;
+    internal bool ShowPrologueChecked => showPrologueChecked;
+    internal bool WallpaperPortalsChecked => wallpaperPortalsChecked;
+    internal bool SoundEnabledChecked => soundEnabledChecked;
+    internal double SoundVolumeValue => soundVolumeValue;
+    internal RhineThemePreference CurrentThemePreference => preferences.Current.Theme switch
+    {
+        AppearanceTheme.Light => RhineThemePreference.Light,
+        AppearanceTheme.Dark => RhineThemePreference.Dark,
+        _ => RhineThemePreference.System
+    };
+
     internal void RefreshAppearance()
     {
         RefreshMenus();
@@ -33,23 +57,95 @@ internal sealed partial class ManagedCanvasControl
     private void InitializePreferences()
     {
         ApplyPreferences();
-        automaticAdmission.CheckedChanged += (_, _) => SavePreferences();
-        wallpaperColors.CheckedChanged += (_, _) => SavePreferences();
-        overviewAnimation.CheckedChanged += (_, _) => SavePreferences();
-        shortcutContext.CheckedChanged += (_, _) => { if (!applyingPreferences) { ShortcutMenuChanged?.Invoke(shortcutContext.Checked); SavePreferences(); } };
+        wallpaperColors.CheckedChanged += (_, _) => { if (!applyingPreferences) { wallpaperColorsChecked = wallpaperColors.Checked; SavePreferences(); } };
+        overviewAnimation.CheckedChanged += (_, _) => { if (!applyingPreferences) { overviewAnimationChecked = overviewAnimation.Checked; SavePreferences(); } };
+        shortcutContext.CheckedChanged += (_, _) => { if (!applyingPreferences) { shortcutContextChecked = shortcutContext.Checked; ShortcutMenuChanged?.Invoke(shortcutContextChecked); SavePreferences(); } };
         var menu = localSettingsMenu;
-        menu.DropDownItems.Add("重新读取保存的设置", null, (_, _) =>
-        {
-            if (!CanUsePanelCommands || HasOverviewWork || externalRecoveryRunning) return;
-            EndNavigationForEditing();
-            if (preferences.Reload()) ApplyPreferences();
-            notice = preferences.Warning; RefreshState();
-        });
-        menu.DropDownItems.Add("保存当前设置", null, (_, _) =>
-        { EndNavigationForEditing(); preferences.SaveCurrent(); notice = preferences.Warning; RefreshState(); });
+        menu.DropDownItems.Add("重新读取保存的设置", null, (_, _) => ReloadPreferencesCommand());
+        menu.DropDownItems.Add("保存当前设置", null, (_, _) => SavePreferencesCommand());
         menu.DropDownItems.Add("存储状态…", null, (_, _) => MessageBox.Show(this, preferences.Message, "本地设置", MessageBoxButtons.OK, MessageBoxIcon.Information));
-        ChromeTheme.StyleMenu(menu.DropDown); moreMenu.Items.Add(menu);
+        RhineMenuRenderer.Style(menu.DropDown); moreMenu.Items.Add(menu);
     }
+
+    internal void ReloadPreferencesCommand()
+    {
+        if (!CanUsePanelCommands || HasOverviewWork || externalRecoveryRunning) return;
+        EndNavigationForEditing();
+        if (preferences.Reload()) ApplyPreferences();
+        notice = preferences.Warning;
+        RefreshState();
+    }
+
+    internal void SavePreferencesCommand()
+    {
+        EndNavigationForEditing();
+        preferences.SaveCurrent();
+        notice = preferences.Warning;
+        RefreshState();
+    }
+
+    internal void SetThemePreference(RhineThemePreference next)
+    {
+        RhineTheme.Preference = next;
+        SavePreferences();
+        RefreshAppearance();
+    }
+
+    internal void SetAnimateOverview(bool value)
+    {
+        if (overviewAnimationChecked == value) return;
+        overviewAnimationChecked = value;
+        if (overviewAnimation.Checked != value) overviewAnimation.Checked = value;
+        SavePreferences();
+    }
+
+    internal void SetTransitionStyle(TransitionEffectKind value)
+    {
+        if (transitionStyle == value) return;
+        transitionStyle = value;
+        SavePreferences();
+    }
+
+    internal void SetShowPrologue(bool value)
+    {
+        if (showPrologueChecked == value) return;
+        showPrologueChecked = value;
+        SavePreferences();
+    }
+
+    internal void SetWallpaperPortals(bool value)
+    {
+        if (wallpaperPortalsChecked == value) return;
+        wallpaperPortalsChecked = value;
+        SavePreferences();
+    }
+
+    internal void SetSoundEnabled(bool value)
+    {
+        if (soundEnabledChecked == value) return;
+        soundEnabledChecked = value;
+        RhineAudioEngine.Enabled = value;
+        SavePreferences();
+    }
+
+    internal void SetSoundVolume(double value)
+    {
+        var clamped = Math.Clamp(value, 0, 1);
+        if (Math.Abs(soundVolumeValue - clamped) < 0.01) return;
+        soundVolumeValue = clamped;
+        RhineAudioEngine.Volume = clamped;
+        SavePreferences();
+    }
+
+    internal void SetShortcutMenu(bool value)
+    {
+        if (shortcutContextChecked == value) return;
+        shortcutContextChecked = value;
+        if (shortcutContext.Checked != value) shortcutContext.Checked = value;
+        ShortcutMenuChanged?.Invoke(value);
+        SavePreferences();
+    }
+
     internal void ShowNavigationSettings()
     {
         if (!CanUsePanelCommands || HasOverviewWork || externalRecoveryRunning) return;
@@ -74,14 +170,17 @@ internal sealed partial class ManagedCanvasControl
             }
         }
     }
+
     internal void ShowSettingsMenu(bool appearance)
     {
         if (!CanUsePanelCommands || HasOverviewWork || externalRecoveryRunning) return;
         EndNavigationForEditing();
         var item = appearance ? appearanceMenu : localSettingsMenu;
-        moreMenu.Show(this, new Point(Width, Height), ToolStripDropDownDirection.AboveLeft);
+        var anchor = FindForm() ?? (Control)this;
+        moreMenu.Show(anchor, new Point(anchor.ClientSize.Width, anchor.ClientSize.Height), ToolStripDropDownDirection.AboveLeft);
         item.Select(); item.ShowDropDown();
     }
+
     private void ApplyPreferences()
     {
         applyingPreferences = true;
@@ -89,9 +188,23 @@ internal sealed partial class ManagedCanvasControl
         {
             var value = preferences.Current;
             inputOptions = value.Navigation; preferredShortcut = value.Shortcut; preferredBindings = value.Bindings;
-            automaticAdmission.Checked = value.AutomaticAdmission;
-            wallpaperColors.Checked = value.FollowWallpaper; overviewAnimation.Checked = value.AnimateOverview;
-            shortcutContext.Checked = value.ShortcutMenu;
+            automaticAdmissionChecked = value.AutomaticAdmission;
+            wallpaperColorsChecked = wallpaperColors.Checked = value.FollowWallpaper;
+            overviewAnimationChecked = overviewAnimation.Checked = value.AnimateOverview;
+            shortcutContextChecked = shortcutContext.Checked = value.ShortcutMenu;
+            transitionStyle = value.Transition;
+            showPrologueChecked = value.ShowPrologue;
+            wallpaperPortalsChecked = value.WallpaperPortals;
+            soundEnabledChecked = value.SoundEnabled;
+            soundVolumeValue = value.SoundVolume;
+            RhineAudioEngine.Enabled = soundEnabledChecked;
+            RhineAudioEngine.Volume = soundVolumeValue;
+            RhineTheme.Preference = value.Theme switch
+            {
+                AppearanceTheme.Light => RhineThemePreference.Light,
+                AppearanceTheme.Dark => RhineThemePreference.Dark,
+                _ => RhineThemePreference.System
+            };
             if (gestures is not null) gestures.Options = inputOptions;
             globalInput?.Configure(inputOptions);
             if (globalInput is not null && globalInput.KeyBindings != preferredBindings && !globalInput.TryChangeBindings(preferredBindings, out var failure))
@@ -99,14 +212,29 @@ internal sealed partial class ManagedCanvasControl
             InvalidateOverviewPreparation();
         }
         finally { applyingPreferences = false; }
-        ShortcutMenuChanged?.Invoke(shortcutContext.Checked);
+        ShortcutMenuChanged?.Invoke(shortcutContextChecked);
         RefreshKeyHints();
     }
+
     private void SavePreferences()
     {
         if (applyingPreferences) return;
-        preferences.Update(new(inputOptions, preferredShortcut, automaticAdmission.Checked, wallpaperColors.Checked, overviewAnimation.Checked, shortcutContext.Checked)
-            { Bindings = preferredBindings });
+        var theme = RhineTheme.Preference switch
+        {
+            RhineThemePreference.Light => AppearanceTheme.Light,
+            RhineThemePreference.Dark => AppearanceTheme.Dark,
+            _ => AppearanceTheme.System
+        };
+        preferences.Update(new(inputOptions, preferredShortcut, automaticAdmissionChecked, wallpaperColorsChecked, overviewAnimationChecked, shortcutContextChecked)
+            {
+                Bindings = preferredBindings,
+                Theme = theme,
+                Transition = transitionStyle,
+                ShowPrologue = showPrologueChecked,
+                WallpaperPortals = wallpaperPortalsChecked,
+                SoundEnabled = soundEnabledChecked,
+                SoundVolume = soundVolumeValue
+            });
         notice = preferences.Warning; InvalidateOverviewPreparation(); RefreshState();
     }
 
@@ -118,5 +246,4 @@ internal sealed partial class ManagedCanvasControl
         RefreshKeyHints();
         SavePreferences();
     }
-
 }

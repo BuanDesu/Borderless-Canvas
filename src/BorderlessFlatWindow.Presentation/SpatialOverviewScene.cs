@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Windows.Forms;
 using System.Windows.Forms.Integration;
 using BorderlessFlatWindow.Application.Overview;
+using BorderlessFlatWindow.Application.Preferences;
 using BorderlessFlatWindow.Core.Canvas;
 using BorderlessFlatWindow.Core.Geometry;
 
@@ -15,10 +16,11 @@ public sealed class SpatialOverviewScene : ElementHost
 {
     private readonly SpatialOverviewView view;
     private bool released;
-    public SpatialOverviewScene(SpatialOverviewSession model, PointD camera, SizeD viewport, RectD[] monitorOffsets, Color[] colors,
-        bool synthetic = false, bool simple = false, bool independentViewports = false, IReadOnlyList<PointD>? canvasOffsets = null,
-        IReadOnlyList<MonetPalette>? palettes = null, int primaryViewport = 0)
-    { view = new(model, camera, viewport, monitorOffsets, colors, synthetic, simple, independentViewports, canvasOffsets, palettes, primaryViewport); TabStop = true; Child = view; }
+    public SpatialOverviewScene(SpatialOverviewSession model, PointD camera, SizeD viewport, RectD[] monitorOffsets, Color[]? colors = null,
+        bool synthetic = false, bool simple = true, bool independentViewports = false, IReadOnlyList<PointD>? canvasOffsets = null,
+        IReadOnlyList<MonetPalette>? palettes = null, int primaryViewport = 0,
+        TransitionEffectKind transitionStyle = TransitionEffectKind.Scan, bool wallpaperPortals = true)
+    { view = new(model, camera, viewport, monitorOffsets, colors, synthetic, simple, independentViewports, canvasOffsets, palettes, primaryViewport, transitionStyle: transitionStyle, wallpaperPortals: wallpaperPortals); TabStop = true; Child = view; }
     public event Action? GeometryChanged { add => view.GeometryChanged += value; remove => view.GeometryChanged -= value; }
     public event Action? ConfirmRequested { add => view.ConfirmRequested += value; remove => view.ConfirmRequested -= value; }
     public event Action<PointD>? WorkspaceRequested { add => view.WorkspaceRequested += value; remove => view.WorkspaceRequested -= value; }
@@ -50,7 +52,7 @@ public sealed class SpatialOverviewScene : ElementHost
     public void SetPages(IReadOnlyList<(RectD Bounds, string Name)> pages) => view.SetPages(pages);
     public void SetPageCells(IReadOnlyList<OverviewPageCell> pages) => view.SetPageCells(pages);
     public void SetTiling(IReadOnlyList<RectD> tiles) => view.SetTiling(tiles);
-    public void SetWallpaper(Bitmap bitmap, RectD? fraction = null) => view.SetWallpaper(bitmap, fraction);
+    public void SetWallpaper(Bitmap bitmap, RectD? fraction = null, bool includeBackdrop = true) => view.SetWallpaper(bitmap, fraction, includeBackdrop);
     public IReadOnlyList<ScenePreview> PreviewLayout() => view.PreviewLayout();
     public PixelRect? FocusDestination(Guid id) => view.FocusDestination(id);
     public void SetBackdrop(Bitmap bitmap) => view.SetBackdrop(bitmap);
@@ -60,6 +62,7 @@ public sealed class SpatialOverviewScene : ElementHost
     public void Retarget(bool open, double milliseconds) => view.Retarget(open, milliseconds);
     public void Seek(double value) => view.Seek(value);
     public void StopMotion() => view.StopMotion();
+    public void SetAmbientPortals(bool active) => view.SetAmbientPortals(active);
     protected override void Dispose(bool disposing) { if (disposing && !released) { released = true; view.Dispose(); Child = null; } base.Dispose(disposing); }
     private static bool warmed;
     public static void WarmUp()

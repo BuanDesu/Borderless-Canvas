@@ -150,5 +150,5 @@ internal sealed class FixtureDisplayCatalog : IDesktopDisplayCatalog
 
 internal sealed partial class ManagedCanvasControl
 {
-    internal void ClickStartForDisplayTrial() => start.PerformClick();
+    internal void ClickStartForDisplayTrial() { if (CanStartCanvas) Begin(); }
 }

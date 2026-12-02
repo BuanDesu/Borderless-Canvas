@@ -4,6 +4,7 @@ using BorderlessFlatWindow.Application.Management;
 using BorderlessFlatWindow.Application.Navigation;
 using BorderlessFlatWindow.Core.Canvas;
 using BorderlessFlatWindow.Core.Geometry;
+using BorderlessFlatWindow.Presentation.Audio;
 
 namespace BorderlessFlatWindow.App;
 
@@ -16,7 +17,7 @@ internal sealed partial class ManagedCanvasControl
     private SwapSelection? swapSelection;
     private (WindowSwapTarget? Window, DisplayMonitor? Display) swapHover;
     private OperationWheelOverlay? operationWheel;
-    private DropOutline? swapSourceOutline, swapTargetOutline;
+    private DropOutlineOverlay? swapSourceOutline, swapTargetOutline;
     private NavigationHud? swapHelp;
 
     private bool OperationSelectionActive => wheelContext is not null || swapSelection is not null;
@@ -64,6 +65,7 @@ internal sealed partial class ManagedCanvasControl
         var main = GetTilingMain(source.Window);
         var tiled = tilings.Values.Any(region => region.Enabled && region.Layout.Contains(source.Window));
         operationWheel ??= new();
+        RhineAudioEngine.Play(RhineAudioCue.NavStep);
         operationWheel.Present(input.Position, display,
         [
             ("指定换位", true),
@@ -77,7 +79,8 @@ internal sealed partial class ManagedCanvasControl
 
     private void InvokeWheelAction(ManagedCanvasSession owner, WheelContext context, OperationWheelAction action)
     {
-        if (action == OperationWheelAction.None) return;
+        if (action == OperationWheelAction.None) { RhineAudioEngine.Play(RhineAudioCue.Back); return; }
+        RhineAudioEngine.Play(RhineAudioCue.Confirm);
         if (action == OperationWheelAction.Undo)
         {
             UndoComposition();
@@ -212,11 +215,11 @@ internal sealed partial class ManagedCanvasControl
     {
         var start = selection.Start;
         swapSourceOutline ??= new();
-        PresentSwapOutline(swapSourceOutline, start.Source, start.Display);
+        PresentSwapOutline(swapSourceOutline, start.Source, start.Display, "SWAP // SOURCE", phosphor: false);
         if (target is not null && display is not null)
         {
             swapTargetOutline ??= new();
-            PresentSwapOutline(swapTargetOutline, target, display);
+            PresentSwapOutline(swapTargetOutline, target, display, "SWAP // TARGET", phosphor: true);
         }
         else swapTargetOutline?.Hide();
         var text = selection.Other is not null && !owner.CanPrepareSwap ? "已选择双方 · 等待当前操作 · Esc 取消"
@@ -227,12 +230,12 @@ internal sealed partial class ManagedCanvasControl
             effectiveDpi: start.Display.EffectiveDpi);
     }
 
-    private void PresentSwapOutline(DropOutline outline, WindowSwapTarget target, DisplayMonitor display)
+    private void PresentSwapOutline(DropOutlineOverlay outline, WindowSwapTarget target, DisplayMonitor display, string badge, bool phosphor)
     {
         var projected = mirrors.Values.FirstOrDefault(surface => surface.Visible
             && surface.Projection.WindowId == target.Window && string.Equals(surface.Projection.Display, display.Identity, StringComparison.OrdinalIgnoreCase));
         var physical = projected?.Projection.VisibleBounds ?? target.Physical;
-        if (ClipToWork(physical, display) is { } shown) outline.Present(shown);
+        if (ClipToWork(physical, display) is { } shown) outline.Present(shown, badge, phosphor);
         else outline.Hide();
     }
 

@@ -73,7 +73,7 @@ internal sealed class FormOverviewPresenter : IOverviewPresenter
     public CanvasWindow? ConfirmedTarget => form.ConfirmedTarget;
     public PointD? ConfirmedCameraPosition => form.ConfirmedCameraPosition;
     public Guid? ConfirmedWorkspaceId => form.ConfirmedWorkspaceId;
-    public void SetWorkspaceActions(WorkspaceActions actions) => form.WorkspaceActions = actions;
+    public void SetWorkspaceActions(WorkspaceActions actions) => form.SetWorkspaceActions(actions);
     public string? SelectedDisplayIdentity => form.SelectedDisplayIdentity;
     public double PrepareHiddenHost() => form.PrepareHiddenHost();
     public void SetInitialSelection(Guid? selected) => form.SetInitialSelection(selected);

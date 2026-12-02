@@ -1,4 +1,5 @@
 using BorderlessFlatWindow.Application.Displays;
+using BorderlessFlatWindow.Application.Preferences;
 using BorderlessFlatWindow.Core.Canvas;
 using BorderlessFlatWindow.Core.Geometry;
 
@@ -13,7 +14,8 @@ public sealed class OverviewPreparationSnapshot
     private readonly LocationBookmark[] bookmarks;
     private readonly int[] colors;
     private readonly object owner;
-    private readonly bool writable, animate, taskbar;
+    private readonly bool writable, animate, taskbar, wallpaperPortals;
+    private readonly TransitionEffectKind transitionStyle;
     private readonly string bookmarkState;
     public Camera2D Camera { get; }
     public IReadOnlyList<CanvasWindow> Windows { get; }
@@ -22,10 +24,13 @@ public sealed class OverviewPreparationSnapshot
     public IReadOnlyList<PointD> CanvasOffsets { get; }
     public bool Animate => animate;
     public bool ShowInTaskbar => taskbar;
+    public TransitionEffectKind TransitionStyle => transitionStyle;
+    public bool WallpaperPortals => wallpaperPortals;
     public OverviewPreparationSnapshot(object owner, Camera2D camera, IEnumerable<CanvasWindow> windows,
         IEnumerable<DisplayMonitor> monitors, IEnumerable<LocationBookmark> bookmarks, bool writable,
         string bookmarkState, IEnumerable<int> colors, bool animate, bool taskbar, IEnumerable<RectD>? viewports = null,
-        IEnumerable<PointD>? canvasOffsets = null)
+        IEnumerable<PointD>? canvasOffsets = null,
+        TransitionEffectKind transitionStyle = TransitionEffectKind.Scan, bool wallpaperPortals = true)
     {
         this.owner = owner ?? throw new ArgumentNullException(nameof(owner)); Camera = camera;
         this.windows = windows.ToArray(); this.monitors = monitors.ToArray(); this.bookmarks = bookmarks.ToArray(); this.colors = colors.ToArray();
@@ -34,10 +39,13 @@ public sealed class OverviewPreparationSnapshot
         Viewports = Array.AsReadOnly(this.viewports);
         CanvasOffsets = Array.AsReadOnly(canvasOffsets?.ToArray() ?? []);
         this.writable = writable; this.bookmarkState = bookmarkState; this.animate = animate; this.taskbar = taskbar;
+        this.transitionStyle = transitionStyle; this.wallpaperPortals = wallpaperPortals;
     }
     public bool Matches(OverviewPreparationSnapshot? other) => other is not null && ReferenceEquals(owner, other.owner)
         && Camera == other.Camera && writable == other.writable && bookmarkState == other.bookmarkState
-        && animate == other.animate && taskbar == other.taskbar && windows.SequenceEqual(other.windows)
+        && animate == other.animate && taskbar == other.taskbar
+        && transitionStyle == other.transitionStyle && wallpaperPortals == other.wallpaperPortals
+        && windows.SequenceEqual(other.windows)
         && monitors.SequenceEqual(other.monitors) && viewports.SequenceEqual(other.viewports) && CanvasOffsets.SequenceEqual(other.CanvasOffsets)
         && bookmarks.SequenceEqual(other.bookmarks) && colors.SequenceEqual(other.colors);
 }

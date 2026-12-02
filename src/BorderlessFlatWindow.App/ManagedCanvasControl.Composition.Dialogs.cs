@@ -19,7 +19,7 @@ internal sealed partial class ManagedCanvasControl
         AddDialogButtons(editor, "保存页名");
         editor.Controls.Add(field);
         editor.Shown += (_, _) => { field.Focus(); field.SelectAll(); };
-        ChromeTheme.Apply(editor);
+        RhineWinForms.Apply(editor);
         if (ShowCompositionDialog(editor) != DialogResult.OK || !ReferenceEquals(owner, session)) return;
         var next = CopyTilings();
         next[view.Key] = view.Region with { Name = field.Text.Trim() };
@@ -52,7 +52,7 @@ internal sealed partial class ManagedCanvasControl
             displays.Items.Add(new MonitorChoice(display, $"屏幕 {index + 1}" + (display.IsPrimary ? " · 主屏" : "")));
         }
         var cell = new TextBox { Dock = DockStyle.Top, MaxLength = 45, PlaceholderText = "列, 行", AccessibleName = "远页坐标" };
-        var hint = new WrapLabel { Dock = DockStyle.Top, Height = 35 };
+        var hint = new RhineWrapLabel { Dock = DockStyle.Top, Height = 35 };
         var confirm = AddDialogButtons(editor, "投放");
         void UpdateTarget()
         {
@@ -67,7 +67,7 @@ internal sealed partial class ManagedCanvasControl
         cell.TextChanged += (_, _) => confirm.Enabled = !cell.Enabled || TryParseCell(cell.Text, out _);
         editor.Controls.Add(hint); editor.Controls.Add(cell); editor.Controls.Add(displays); editor.Controls.Add(items);
         displays.SelectedItem = displays.Items.Cast<MonitorChoice>().First(choice => choice.Display == owner.ActiveDisplay);
-        ChromeTheme.Apply(editor);
+        RhineWinForms.Apply(editor);
         if (ShowCompositionDialog(editor) != DialogResult.OK || !CanArrange || !ReferenceEquals(owner, session)
             || items.SelectedItem is not ThrowChoice chosen || displays.SelectedItem is not MonitorChoice target
             || owner.GetLayoutCandidates().FirstOrDefault(window => window.Id == chosen.Id) is not { } source) return;
@@ -106,11 +106,11 @@ internal sealed partial class ManagedCanvasControl
             CanvasId: owner.Workspace.CanvasIdFor(display))));
     }
 
-    private static ChromeButton AddDialogButtons(Form dialog, string action)
+    private static RhineWinButton AddDialogButtons(Form dialog, string action)
     {
         var group = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Bottom, AutoSize = true };
-        var confirm = new ChromeButton { Text = action, DialogResult = DialogResult.OK, AutoSize = true };
-        var cancel = new ChromeButton { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
+        var confirm = new RhineWinButton { Text = action, DialogResult = DialogResult.OK, AutoSize = true, Tone = RhineWinButtonTone.PrimaryAmber };
+        var cancel = new RhineWinButton { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
         group.Controls.AddRange([confirm, cancel]); dialog.Controls.Add(group);
         dialog.AcceptButton = confirm; dialog.CancelButton = cancel;
         return confirm;

@@ -64,7 +64,7 @@ internal sealed partial class ManagedCanvasControl
                 apply.Enabled = selectedIds.Length != 0 && selectedIds.Distinct().Count() == selectedIds.Length;
             }
             choices.SelectedIndex = 0;
-            ChromeTheme.Apply(dialog);
+            RhineWinForms.Apply(dialog);
             if (ShowCompositionDialog(dialog) != DialogResult.OK || choices.SelectedItem is not WindowGroup group
                 || !ReferenceEquals(session, owner) || !CanArrange || layout?.Monitors.Contains(destination) != true) return;
             owner.Observe(RefreshManagedSnapshot(owner), WindowEventListener.ForegroundWindow, DateTimeOffset.UtcNow);

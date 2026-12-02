@@ -3,6 +3,7 @@ using BorderlessFlatWindow.Application.Displays;
 using BorderlessFlatWindow.Application.Management;
 using BorderlessFlatWindow.Core.Canvas;
 using BorderlessFlatWindow.Core.Geometry;
+using BorderlessFlatWindow.Presentation.Audio;
 using BorderlessFlatWindow.Windows;
 using BorderlessFlatWindow.Windows.WindowGroups;
 
@@ -147,6 +148,8 @@ internal sealed partial class ManagedCanvasControl
         {
             pendingTiling = null;
             PublishTrees(edit.Next, plan, edit);
+            RhineAudioEngine.Play(RhineAudioCue.Lock);
+            TryFlashWindowLock(session?.ActiveWindowId ?? plan.Targets.Select(target => (Guid?)target.Id).FirstOrDefault(), phosphor: true, label: "LOCK // TILE");
         }
         else if (!undone) tilingUndo = null;
     }

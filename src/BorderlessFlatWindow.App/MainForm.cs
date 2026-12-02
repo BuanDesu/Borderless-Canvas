@@ -1,28 +1,28 @@
 using System.ComponentModel;
-using BorderlessFlatWindow.Application.Management;
-using BorderlessFlatWindow.Windows.WindowGroups;
-using BorderlessFlatWindow.Core;
 using BorderlessFlatWindow.Application;
+using BorderlessFlatWindow.Application.Bookmarks;
 using BorderlessFlatWindow.Application.Discovery;
+using BorderlessFlatWindow.Application.Management;
 using BorderlessFlatWindow.Application.Ports;
+using BorderlessFlatWindow.Application.Preferences;
+using BorderlessFlatWindow.Core;
 using BorderlessFlatWindow.Core.Canvas;
 using BorderlessFlatWindow.Core.Geometry;
+using BorderlessFlatWindow.Presentation.DesignSystem;
+using BorderlessFlatWindow.Presentation.Hosts;
+using BorderlessFlatWindow.Presentation.Views;
 using BorderlessFlatWindow.Windows;
-using BorderlessFlatWindow.Application.Bookmarks;
 using BorderlessFlatWindow.Windows.Bookmarks;
-using BorderlessFlatWindow.Application.Preferences;
 using BorderlessFlatWindow.Windows.Preferences;
+using BorderlessFlatWindow.Windows.WindowGroups;
 
 namespace BorderlessFlatWindow.App;
 
 internal sealed partial class MainForm : Form
 {
-    private readonly CanvasWorkspace workspace = new(new SizeD(1280, 720));
     private readonly ITrackedDesktopWindowCatalog catalog;
     private readonly CanvasWorkspace liveWorkspace = new(new SizeD(1280, 720));
     private readonly DesktopSpatialModel spatial;
-    private readonly CanvasPreviewControl livePreview;
-    private readonly WrapLabel liveStatus = new() { Dock = DockStyle.Bottom, Padding = new(10) };
     private readonly WindowEventBuffer eventBuffer = new();
     private readonly System.Windows.Forms.Timer eventTimer = new() { Interval = 40 };
     private WindowEventListener? listener;
@@ -33,32 +33,31 @@ internal sealed partial class MainForm : Form
     protected override bool ShowWithoutActivation => showWithoutActivation;
     internal bool IsTransparentFixture => showWithoutActivation;
     internal bool AllowsCanvasCommands => !nativeOwnerDisabled && !OwnedForms.Any(form => form.Visible && form.Modal);
-    private readonly CanvasPreviewControl preview;
-    private readonly ToolStripStatusLabel cameraStatus = new();
-    private readonly Label catalogSummary = new() { AutoSize = true, Margin = new Padding(12, 9, 0, 0) };
-    private readonly CheckBox showExcluded = new() { Text = "显示被排除的窗口", AutoSize = true, Margin = new Padding(10, 8, 0, 0) };
+
     private WindowCatalogSnapshot? snapshot;
-    private readonly TabControl tabs = new ChromeTabs() { Dock = DockStyle.Fill };
-    private readonly List<Control> verificationPages = [];
-    private readonly List<TabPageTransition> pageTransitions = [];
     private NotifyIcon? tray;
     private readonly Icon brandIcon = BrandIcon.Load(32);
     private readonly Icon trayIcon = BrandIcon.LoadTray(Math.Max(16, SystemInformation.SmallIconSize.Width));
     private ContextMenuStrip? trayMenu;
     private bool exitRequested;
-    private readonly DisplayDiagnosticsControl displays;
-    private readonly RecoveryDiagnosticsControl recovery;
+    private readonly DisplayController displays;
+    private readonly RecoveryController recovery;
     private readonly ManagedCanvasControl management;
     private readonly BookmarkLibrary bookmarks;
     private readonly PreferencesSession preferences;
     private readonly bool startupSettingsValid;
-    private readonly BookmarkControl bookmarkControl;
-    private readonly ListView windowList = new()
-    {
-        Dock = DockStyle.Fill,
-        View = View.Details,
-        FullRowSelect = true
-    };
+    private readonly TerminalSceneHost terminalHost;
+
+    private bool showExcludedWindows;
+    private string catalogSummaryText = "";
+    private IReadOnlyList<TerminalWindowEntry> presentedWindowRows = [];
+    private IReadOnlyList<InspectedWindow>? presentedCatalogEntries;
+    private bool presentedExcluded;
+    private string liveStatusText = "";
+    private string bookmarkQueryText = "";
+    private string bookmarkStatusText = "";
+    private bool syncingTerminal;
+    private bool liveMapDirty;
 
     internal MainForm(ITrackedDesktopWindowCatalog catalog, bool showWithoutActivation = false, string? journalPath = null, string? bookmarksPath = null,
         bool reviewPanel = false, string? settingsPath = null, string? initialFixedShortcut = null, string? windowGroupsPath = null,
@@ -68,197 +67,272 @@ internal sealed partial class MainForm : Form
         this.reviewPanel = reviewPanel;
         this.catalog = catalog;
         this.showWithoutActivation = showWithoutActivation;
+
         var tilingPath = showWithoutActivation && settingsPath is null ? null : JsonTilingStore.PathForSettings(settingsPath);
         if (!showWithoutActivation || settingsPath is not null || windowGroupsPath is not null)
             JsonPreferencesStore.EnsureSeparateDataFiles(settingsPath ?? JsonPreferencesStore.DefaultPath,
                 journalPath ?? BorderlessFlatWindow.Windows.Recovery.JsonRecoveryJournalStore.DefaultPath, bookmarksPath ?? JsonBookmarkStore.DefaultPath,
                 windowGroupsPath ?? JsonWindowGroupStore.DefaultPath, tilingPath ?? JsonTilingStore.DefaultPath);
+
         Text = ProductBrand.Name;
-        ClientSize = showWithoutActivation ? new Size(1100, 740) : new Size(432, 700);
-        MinimumSize = showWithoutActivation ? new Size(800, 560) : new Size(360, 540);
+        ClientSize = showWithoutActivation ? new Size(1080, 720) : new Size(980, 680);
+        MinimumSize = showWithoutActivation ? new Size(760, 520) : new Size(420, 540);
         StartPosition = FormStartPosition.CenterScreen;
-        Font = new Font("Segoe UI", 10);
+        Font = RhineGdiPrimitives.CreatePrimaryFont(10);
+        BackColor = RhineTheme.Current.CanvasBackdropSolid;
+        ForeColor = RhineTheme.Current.InkPrimary;
         KeyPreview = true;
         Icon = brandIcon;
 
-        workspace.UpsertWindow(Sample("编辑器", 80, 90, 820, 600));
-        workspace.UpsertWindow(Sample("浏览器", 980, 90, 900, 600));
-        workspace.UpsertWindow(Sample("资料", 80, -640, 820, 600));
-        workspace.UpsertWindow(Sample("终端", -740, 90, 720, 600));
-        preview = new(workspace) { Dock = DockStyle.Fill };
-        preview.WindowChosen += id => Navigate(() => workspace.FocusWindow(id));
-        preview.CameraPanRequested += delta => Navigate(() => workspace.PanBy(delta));
         spatial = new(liveWorkspace, new PixelRect(0, 0, 1280, 720));
-        livePreview = new(liveWorkspace) { Dock = DockStyle.Fill, AutoFit = false };
-        livePreview.WindowChosen += id => { liveWorkspace.FocusWindow(id); livePreview.Invalidate(); };
-        livePreview.CameraPanRequested += delta => { liveWorkspace.PanBy(delta); livePreview.Invalidate(); };
         eventTimer.Tick += (_, _) => FlushEvents();
 
-        preferences = new(() => showWithoutActivation && settingsPath is null ? new EphemeralPreferencesStore() : new JsonPreferencesStore(settingsPath ?? JsonPreferencesStore.DefaultPath));
-        startupSettingsValid = preferences.Reload(); followWallpaper = preferences.Current.FollowWallpaper;
-        DesktopColors.Publish(new Dictionary<string, uint?>());
-        ChromeTheme.SetPalette(DesktopColors.At(Bounds));
-        bookmarks = new(() => new JsonBookmarkStore(bookmarksPath ?? JsonBookmarkStore.DefaultPath)); bookmarks.Reload();
-        management = new(catalog, journalPath, bookmarks, preferences, tilingPath,
-            showWithoutActivation ? windowGroupsPath : windowGroupsPath ?? JsonWindowGroupStore.DefaultPath) { Dock = DockStyle.Fill };
-        management.DisplayRecheckRequested += () => QueueDesktopChange(BorderlessFlatWindow.Application.Management.DesktopLifecycleSignal.DisplayChanged);
-        bookmarkControl = new(bookmarks, () => management.BookmarkPosition, () => management.CanJumpToBookmark,
-            management.GoToBookmark, management.EndNavigationForEditing)
-        { Dock = DockStyle.Fill };
-        management.StatusChanged += UpdateCameraStatus;
-        management.StatusChanged += bookmarkControl.RefreshNavigationState;
-        management.WallpaperColorsChanged += enabled => { followWallpaper = enabled; QueuePaletteRefresh(sample: true); };
-        management.WallpaperRefreshRequested += () => QueuePaletteRefresh(sample: true);
-        management.ShortcutMenuChanged += ApplyShortcutMenu;
-        tabs.SelectedIndexChanged += (_, _) =>
-        {
-            if (tabs.SelectedIndex == 6) { management.EndNavigationForEditing(); bookmarkControl.RefreshNavigationState(); }
-            UpdateCameraStatus();
-        };
-        var managementTab = new TabPage("桌面管理");
-        managementTab.Controls.Add(management);
-        tabs.TabPages.Add(managementTab);
+        preferences = new(() => showWithoutActivation && settingsPath is null
+            ? new EphemeralPreferencesStore()
+            : new JsonPreferencesStore(settingsPath ?? JsonPreferencesStore.DefaultPath));
+        startupSettingsValid = preferences.Reload();
+        followWallpaper = preferences.Current.FollowWallpaper;
 
-        var canvasTab = new TabPage("空间模型预览");
-        var catalogTab = new TabPage("Windows 窗口候选（只读）");
-        tabs.TabPages.Add(canvasTab);
-        tabs.TabPages.Add(catalogTab);
-        var displayTab = new TabPage("显示器与坐标（只读）");
+        bookmarks = new(() => new JsonBookmarkStore(bookmarksPath ?? JsonBookmarkStore.DefaultPath));
+        bookmarks.Reload();
+        bookmarkStatusText = bookmarks.Message;
+
+        management = new(catalog, journalPath, bookmarks, preferences, tilingPath,
+            showWithoutActivation ? windowGroupsPath : windowGroupsPath ?? JsonWindowGroupStore.DefaultPath);
+        management.DisplayRecheckRequested += () => QueueDesktopChange(BorderlessFlatWindow.Application.Management.DesktopLifecycleSignal.DisplayChanged);
+        management.StatusChanged += UpdateCameraStatus;
+        management.ShortcutMenuChanged += ApplyShortcutMenu;
+        management.RecoveryRequested += () => RequestManager(ManagerTarget.Recovery);
+        management.FirstCanvasStarted += () => TriggerAuthorizationPrologue("CANVAS LOCK // SPATIAL SESSION AUTHORIZED", isColdStart: false);
+
         displays = new(displayCatalog ?? new DesktopDisplayCatalog(), layout =>
         {
-            workspace.SetViewportSize(layout.CanvasWorkArea.Size);
             management.SetDisplay(layout);
             monitorDpi = layout.Monitors.ToDictionary(m => m.DeviceName, m => m.EffectiveDpi ?? (uint)DeviceDpi, StringComparer.OrdinalIgnoreCase);
-            var displayKey = string.Join(";", layout.Monitors.Select(m => $"{m.Identity}/{m.DeviceName}/{m.Bounds}/{m.EffectiveDpi}"));
-            if (paletteLayout != displayKey) { paletteLayout = displayKey; QueuePaletteRefresh(sample: true); }
             liveWorkspace.SetViewportSize(layout.CanvasWorkArea.Size);
             spatial.WorkArea = layout.CanvasWorkArea;
             if (snapshot is not null) UpdateLiveMap();
             UpdateCameraStatus();
-            preview.Invalidate();
-        })
-        { Dock = DockStyle.Fill };
+        });
         displays.ReadFailed += management.InvalidateDisplay;
         displayRefreshRetry.Tick += (_, _) => RetryDisplayRefresh();
-        displayTab.Controls.Add(displays);
-        tabs.TabPages.Add(displayTab);
-        var liveTab = new TabPage("真实空间地图（只读）");
-        liveTab.Controls.Add(livePreview);
-        liveTab.Controls.Add(liveStatus);
-        var liveActions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new(6) };
-        var fit = new ChromeButton { Text = "适配全部窗口", AutoSize = true };
-        fit.Click += (_, _) => livePreview.FitToContent();
-        var home = new ChromeButton { Text = "返回原点视角", AutoSize = true };
-        home.Click += (_, _) => { liveWorkspace.ReturnHome(); livePreview.Invalidate(); };
-        var reconcile = new ChromeButton { Text = "重新检查桌面", AutoSize = true };
-        reconcile.Click += (_, _) => RefreshCatalog();
-        liveActions.Controls.AddRange([fit, home, reconcile]);
-        liveTab.Controls.Add(liveActions);
-        tabs.TabPages.Add(liveTab);
-        var recoveryTab = new TabPage("恢复日志");
-        recovery = new(journalPath) { Dock = DockStyle.Fill };
+
+        recovery = new(journalPath);
         recovery.StateChanged += RecoveryStateChanged;
         recovery.RecoveryCompleted += management.ExternalRecoveryCompleted;
-        recoveryTab.Controls.Add(recovery);
-        tabs.TabPages.Add(recoveryTab);
-        var bookmarkTab = new TabPage("位置标签"); bookmarkTab.Controls.Add(bookmarkControl); tabs.TabPages.Add(bookmarkTab);
-        management.RecoveryRequested += () => RequestManager(ManagerTarget.Recovery);
-        canvasTab.Controls.Add(preview);
 
-        var navigation = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 48,
-            Padding = new Padding(6),
-            AutoSize = false
-        };
-        AddButton(navigation, "←", () => workspace.PanBy(new(-240, 0)));
-        AddButton(navigation, "↑", () => workspace.PanBy(new(0, -180)));
-        AddButton(navigation, "↓", () => workspace.PanBy(new(0, 180)));
-        AddButton(navigation, "→", () => workspace.PanBy(new(240, 0)));
-        AddButton(navigation, "返回原点", workspace.ReturnHome);
-        AddButton(navigation, "上一视角", () => workspace.ReturnToPreviousView());
-        canvasTab.Controls.Add(navigation);
+        terminalHost = new(BuildTerminalActions(), synthetic: showWithoutActivation) { Dock = DockStyle.Fill };
+        terminalHost.LiveRadar.WindowClicked += id => { liveWorkspace.FocusWindow(id); terminalHost.LiveRadar.InvalidateVisual(); };
 
-        var hint = new Label
-        {
-            Dock = DockStyle.Bottom,
-            Height = 84,
-            Padding = new Padding(10),
-            Text = "示例矩形仅验证空间位置。点击聚焦；滚轮纵移，Shift＋滚轮横移。\nHome 返回原点；Backspace 返回上一视角。"
-        };
-        canvasTab.Controls.Add(hint);
+        Controls.Add(terminalHost);
+        Controls.Add(management);
 
-        windowList.Columns.Add("标题", 230);
-        windowList.Columns.Add("准入结果", 260);
-        windowList.Columns.Add("进程 ID", 85);
-        windowList.Columns.Add("所属窗口", 105);
-        windowList.Columns.Add("模型 ID", 110);
-        windowList.Columns.Add("窗口类", 210);
-        catalogTab.Controls.Add(windowList);
-        var catalogActions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(6) };
-        var refresh = new ChromeButton { Text = "检查窗口（只读）", AutoSize = true };
-        var inputStatus = new ChromeButton { Text = "输入状态", AutoSize = true };
-        inputStatus.Click += (_, _) => management.ShowRuntimeInformation();
-        refresh.Click += (_, _) => RefreshCatalog();
-        showExcluded.CheckedChanged += (_, _) => RenderSnapshot();
-        catalogActions.Controls.AddRange([refresh, inputStatus, showExcluded, catalogSummary]);
-        catalogTab.Controls.Add(catalogActions);
-
-        if (!showWithoutActivation)
-        {
-            tabs.TabPages.Clear();
-            var diagnostics = new TabPage("设备诊断");
-            var subpages = new ChromeTabs { Dock = DockStyle.Fill };
-            catalogTab.Text = "窗口候选"; displayTab.Text = "显示器与坐标"; liveTab.Text = "真实空间地图";
-            subpages.TabPages.AddRange([catalogTab, displayTab, liveTab]); diagnostics.Controls.Add(subpages);
-            management.WindowScopeControls.Dock = DockStyle.Top; management.WindowScopeControls.Height = 240;
-            catalogTab.Controls.Add(management.WindowScopeControls);
-            tabs.TabPages.AddRange([managementTab, diagnostics, recoveryTab]); recoveryTab.Text = "恢复中心";
-            verificationPages.AddRange([canvasTab, bookmarkTab]);
-        }
-        var intro = new CanvasHeader();
-        var status = new StatusStrip();
-        status.Items.Add(cameraStatus);
-        var player = new PlayerScreenPanel { Dock = DockStyle.Fill, Padding = new(14) };
-        player.Controls.Add(tabs);
-        Controls.Add(player);
-        Controls.Add(intro);
-        Controls.Add(status);
-        ChromeTheme.Apply(this);
-        if (!showWithoutActivation)
-        {
-            pageTransitions.Add(new(tabs, () => preferences.Current.AnimateOverview));
-            foreach (var nested in tabs.TabPages.Cast<TabPage>().SelectMany(page => page.Controls.OfType<TabControl>()))
-                pageTransitions.Add(new(nested, () => preferences.Current.AnimateOverview));
-            foreach (var transition in pageTransitions) transition.Finished += ApplyDeferredPalette;
-        }
-        if (!showWithoutActivation) ConfigurePopup(intro);
-        windowList.VisibleChanged += (_, _) => RenderSnapshot();
-        livePreview.VisibleChanged += (_, _) => PresentLiveMap();
+        if (!showWithoutActivation) ConfigurePopup();
         VisibleChanged += (_, _) => PresentDiagnostics();
         Resize += (_, _) => { if (WindowState != FormWindowState.Minimized) PresentDiagnostics(); };
+        RhineTheme.Changed += OnRhineThemeChanged;
+
         UpdateCameraStatus();
         displays.RefreshDisplays();
         recovery.RefreshJournal();
-        if (recovery.RequiresAttention && !showWithoutActivation) tabs.SelectedTab = recoveryTab;
+        if (recovery.RequiresAttention && !showWithoutActivation) terminalHost.SwitchSection(TerminalSection.Recovery);
+        SyncTerminalState();
     }
 
-    private static CanvasWindow Sample(string title, double x, double y, double width, double height) =>
-        new(Guid.NewGuid(), title, new(new PointD(x, y), new SizeD(width, height)));
-
-    private void AddButton(FlowLayoutPanel parent, string text, Action action)
+    private TerminalActions BuildTerminalActions() => new()
     {
-        var button = new ChromeButton { Text = text, AutoSize = true, Height = 32 };
-        button.Click += (_, _) => Navigate(action);
-        parent.Controls.Add(button);
+        ToggleStartPause = () => management.ToggleStartOrPause(),
+        OpenOverview = () => management.ShowOverview(),
+        OpenArrangement = () => management.TriggerArrangementMenu(),
+        OpenLayoutEditor = () => management.TriggerToggleTiling(),
+        ToggleTouchNavigation = () => management.ToggleTouchNavigation(),
+        OpenNavigationSettings = () => management.ShowNavigationSettings(),
+        ShowInputReport = () => management.ShowRuntimeInformation(),
+        SetPagingMode = paging => { management.SetCompositionPaging(paging); SyncTerminalState(); },
+        ToggleCandidate = (id, checkedVal) => management.ToggleCandidate(id, checkedVal),
+        SelectCandidate = id => management.SelectCandidate(id),
+        FitManagedMap = () => management.TriggerFitMap(),
+        FitLiveMap = () => terminalHost.LiveRadar.InvalidateVisual(),
+        SetShowExcluded = val => { showExcludedWindows = val; RenderSnapshot(); SyncTerminalState(); },
+        RefreshCatalog = RefreshCatalog,
+        RefreshDisplays = () => { displays.RefreshDisplays(); SyncTerminalState(); },
+        BookmarkQueryChanged = q => { bookmarkQueryText = q; SyncTerminalState(); },
+        AddBookmark = name =>
+        {
+            management.EndNavigationForEditing();
+            var added = bookmarks.Add(name, management.BookmarkPosition);
+            bookmarkStatusText = bookmarks.Message;
+            SyncTerminalState(added?.Id);
+        },
+        SaveWorkspace = (name, id) =>
+        {
+            if (!bookmarks.CanWrite || !management.CanCaptureWorkspace) return;
+            management.EndNavigationForEditing();
+            management.WorkspaceCommands().Save(this, name, management.BookmarkPosition, id);
+            bookmarkStatusText = bookmarks.Message;
+            SyncTerminalState(id);
+        },
+        EditWorkspace = id =>
+        {
+            if (!bookmarks.Collection.Items.Any(b => b.Id == id)) return;
+            management.EndNavigationForEditing();
+            using var editor = management.WorkspaceCommands().MemberEditor(id);
+            editor.ShowDialog(this);
+            bookmarkStatusText = bookmarks.Message;
+            SyncTerminalState(id);
+        },
+        RenameBookmark = (id, name) =>
+        {
+            management.EndNavigationForEditing();
+            bookmarks.Rename(id, name);
+            bookmarkStatusText = bookmarks.Message;
+            SyncTerminalState(id);
+        },
+        RemoveBookmark = id =>
+        {
+            management.EndNavigationForEditing();
+            bookmarks.Remove(id);
+            bookmarkStatusText = bookmarks.Message;
+            SyncTerminalState();
+        },
+        JumpBookmark = id =>
+        {
+            if (!management.CanJumpToBookmark) return;
+            management.EndNavigationForEditing();
+            bookmarkStatusText = management.GoToBookmark(id);
+            SyncTerminalState(id);
+        },
+        ReloadBookmarks = () =>
+        {
+            management.EndNavigationForEditing();
+            bookmarks.Reload();
+            bookmarkStatusText = bookmarks.Message;
+            SyncTerminalState();
+        },
+        BackupResetBookmarks = () =>
+        {
+            management.EndNavigationForEditing();
+            bookmarks.BackupAndReset();
+            bookmarkStatusText = bookmarks.Message;
+            SyncTerminalState();
+        },
+        RefreshRecovery = () => { recovery.RefreshJournal(); SyncTerminalState(); },
+        RunRecovery = () => _ = recovery.RecoverAsync(),
+        SetThemePreference = pref => management.SetThemePreference(pref),
+        SetTransitionStyle = style => { management.SetTransitionStyle(style); SyncTerminalState(); },
+        SetShowPrologue = val => { management.SetShowPrologue(val); SyncTerminalState(); },
+        SetWallpaperPortals = val => { management.SetWallpaperPortals(val); SyncTerminalState(); },
+        SetSoundEnabled = val => { management.SetSoundEnabled(val); SyncTerminalState(); },
+        SetSoundVolume = vol => { management.SetSoundVolume(vol); SyncTerminalState(); },
+        ReplayPrologue = () => TriggerAuthorizationPrologue("MANUAL REPLAY // SPATIAL TERMINAL ACCESS", isColdStart: false, force: true),
+        SetAnimateOverview = val => management.SetAnimateOverview(val),
+        SetAutomaticAdmission = val => management.SetAutomaticAdmission(val),
+        SetShortcutMenu = val => management.SetShortcutMenu(val),
+        ReloadPreferences = () => management.ReloadPreferencesCommand(),
+        SavePreferences = () => management.SavePreferencesCommand(),
+        CollapseToTray = Hide,
+        NavigationChanged = (section, subView) =>
+        {
+            if (section == TerminalSection.Diagnostics && subView == DiagnosticsSubView.Bookmarks)
+                management.EndNavigationForEditing();
+            PresentDiagnostics();
+            SyncTerminalState();
+        }
+    };
+
+    private void OnRhineThemeChanged()
+    {
+        if (IsDisposed || Disposing) return;
+        if (InvokeRequired) { try { BeginInvoke(OnRhineThemeChanged); } catch (InvalidOperationException) { } return; }
+        var p = RhineTheme.Current;
+        BackColor = p.CanvasBackdropSolid;
+        ForeColor = p.InkPrimary;
+        management.RefreshMenus();
+        if (trayMenu is not null) RhineMenuRenderer.Style(trayMenu);
+        SyncTerminalState();
     }
 
-    private void Navigate(Action action)
+    private bool IsTerminalSurfaceVisible => Visible && WindowState != FormWindowState.Minimized;
+
+    private bool IsWindowsCatalogVisible =>
+        IsTerminalSurfaceVisible && terminalHost.CurrentSection == TerminalSection.Diagnostics
+        && terminalHost.CurrentDiagnosticsSubView == DiagnosticsSubView.Windows;
+
+    private bool IsLiveMapVisible =>
+        IsTerminalSurfaceVisible && terminalHost.CurrentSection == TerminalSection.Diagnostics
+        && terminalHost.CurrentDiagnosticsSubView == DiagnosticsSubView.LiveMap;
+
+    private void SyncTerminalState(Guid? selectBookmarkId = null)
     {
-        action();
-        UpdateCameraStatus();
-        preview.Invalidate();
+        if (IsDisposed || Disposing || syncingTerminal) return;
+        syncingTerminal = true;
+        try
+        {
+            var matchedBookmarks = bookmarks.Collection.Search(bookmarkQueryText)
+                .Select(b => new TerminalBookmarkEntry(b.Id, b.Name, $"({b.CameraPosition.X:G12}, {b.CameraPosition.Y:G12})", b.Id.ToString("N")[..8], b.Layout?.Windows.Count))
+                .ToArray();
+            var pos = management.BookmarkPosition;
+            var diag = management.Diagnostics();
+
+            var next = new TerminalState
+            {
+                IsRunning = diag.Running,
+                CanStart = management.CanStartCanvas,
+                CanPause = management.CanPauseCanvas,
+                CanOverview = management.CanOverviewAction,
+                CanUsePanelCommands = management.CanUsePanelCommands,
+                PrimaryButtonText = management.PrimaryActionText,
+                PrimaryButtonAccessibleName = management.PrimaryActionAccessibleName,
+                IsRecoveryAttention = recovery.RequiresAttention,
+                IsRecoveryRunning = recovery.IsRunning,
+                CanRecover = recovery.CanRecover,
+                CanRefreshRecovery = !recovery.IsRunning,
+                CameraStatusText = $"{TrayState.Caption}  ·  CAM ({diag.Camera.X:0}, {diag.Camera.Y:0})",
+                NoticeText = management.NoticeText,
+                OverviewShortcutText = management.OverviewShortcutStatusText,
+                NavigationStatusText = management.NavigationStatusText,
+                InputTelemetryText = IsTerminalSurfaceVisible && terminalHost.CurrentSection == TerminalSection.Settings
+                    ? management.CaptureRuntimeInformation() : "",
+                ManagedWorkspace = management.ManagedWorkspace,
+                ManagedActiveWindowId = management.ManagedActiveWindowId,
+                ManagedViewports = management.ManagedViewports,
+                Candidates = management.CandidateEntries,
+                LiveWorkspace = liveWorkspace,
+                LiveViewports = displays.Rows.Count > 0 ? [] : [],
+                LiveStatusText = liveStatusText,
+                ShowExcluded = showExcludedWindows,
+                CatalogSummary = catalogSummaryText,
+                Windows = presentedWindowRows,
+                DisplaySummary = displays.Summary,
+                DisplayFailure = displays.Failure,
+                Displays = displays.Rows,
+                RecoveryJournalPath = recovery.JournalPath,
+                RecoverySummary = recovery.Summary,
+                BookmarkPositionText = $"({pos.X:G12}, {pos.Y:G12})",
+                BookmarkStatusText = string.IsNullOrEmpty(bookmarkStatusText) ? bookmarks.Message : bookmarkStatusText,
+                BookmarkCanWrite = bookmarks.CanWrite,
+                BookmarkCanJump = management.CanJumpToBookmark,
+                WorkspaceCanCapture = management.CanCaptureWorkspace,
+                BookmarkCanBackupReset = bookmarks.CanBackupAndReset,
+                Bookmarks = matchedBookmarks,
+                ThemePreference = management.CurrentThemePreference,
+                TransitionStyle = management.TransitionStyle,
+                ShowPrologue = management.ShowPrologueChecked,
+                WallpaperPortals = management.WallpaperPortalsChecked,
+                SoundEnabled = management.SoundEnabledChecked,
+                SoundVolume = management.SoundVolumeValue,
+                AnimateOverview = management.OverviewAnimationChecked,
+                AutomaticAdmission = management.AutomaticAdmissionChecked,
+                ShortcutMenu = management.ShortcutContextChecked,
+                IsPagingMode = management.IsPagingMode,
+                PreferencesWarning = management.PreferencesWarningText,
+                ShowCollapseButton = !showWithoutActivation
+            };
+
+            terminalHost.UpdateState(next);
+            if (selectBookmarkId is { } bmId) terminalHost.BookmarksGrid.SelectByTag(bmId, notify: false);
+        }
+        finally { syncingTerminal = false; }
     }
 
     private void UpdateCameraStatus()
@@ -267,10 +341,13 @@ internal sealed partial class MainForm : Form
         if (tray is not null && management.CanUsePanelCommands && lastRecoveryStatus != management.SessionStatus)
         {
             lastRecoveryStatus = management.SessionStatus;
-            if (management.SessionStatus != BorderlessFlatWindow.Application.Management.CanvasSessionStatus.Running) recovery.RefreshJournal();
+            if (management.SessionStatus != CanvasSessionStatus.Running) recovery.RefreshJournal();
         }
-        cameraStatus.ToolTipText = sessionNotificationWarning ?? "";
-        UpdateTrayState(); ScheduleDesktopChange(); TryScheduleManagerAction(); ScheduleFixedShortcut();
+        UpdateTrayState();
+        ScheduleDesktopChange();
+        TryScheduleManagerAction();
+        ScheduleFixedShortcut();
+        SyncTerminalState();
     }
 
     private void RefreshCatalog()
@@ -283,8 +360,9 @@ internal sealed partial class MainForm : Form
         }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException)
         {
-            catalogSummary.Text = $"读取失败；保留上次结果：{exception.Message}";
-            liveStatus.Text = catalogSummary.Text;
+            catalogSummaryText = $"读取失败；保留上次结果：{exception.Message}";
+            liveStatusText = catalogSummaryText;
+            SyncTerminalState();
         }
     }
 
@@ -294,11 +372,10 @@ internal sealed partial class MainForm : Form
         if (!showWithoutActivation)
         {
             InitializeTray(); StartPopupServices();
-            // Pay WPF initialization once at startup, before installing the input watchdog.
             try
             {
                 if (OverviewRuntimeOptions.UseNative) BorderlessFlatWindow.Presentation.SpatialOverviewView.WarmUp();
-                else { BorderlessFlatWindow.Presentation.CompositionSurface.WarmUp(); BorderlessFlatWindow.Presentation.SpatialOverviewScene.WarmUp(); }
+                else BorderlessFlatWindow.Presentation.SpatialOverviewScene.WarmUp();
             }
             catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.ExternalException or OutOfMemoryException) { }
             management.InitializeGlobalInput();
@@ -315,19 +392,40 @@ internal sealed partial class MainForm : Form
             };
             RefreshCatalog();
         }
-        catch (Win32Exception exception) { liveStatus.Text = $"事件监听未启动：{exception.Message}；可手动检查。"; }
+        catch (Win32Exception exception) { liveStatusText = $"事件监听未启动：{exception.Message}；可手动检查。"; SyncTerminalState(); }
         if (!showWithoutActivation)
         {
             StartShortcutCommands();
+            TriggerAuthorizationPrologue("STARTUP // DESKTOP TERMINAL ACCESS", isColdStart: true);
             if (startupSettingsValid && listener is not null) management.StartOnLaunch();
         }
     }
 
+    private AuthorizationPrologueOverlay? activePrologue;
+    private long lastPrologueAt;
+
+    private void TriggerAuthorizationPrologue(string modeLabel, bool isColdStart, bool force = false)
+    {
+        if (IsDisposed || Disposing || showWithoutActivation) return;
+        if (!force && (!management.ShowPrologueChecked || !management.OverviewAnimationChecked)) return;
+        if (!force && !isColdStart && lastPrologueAt != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(lastPrologueAt).TotalMilliseconds < 1800) return;
+
+        lastPrologueAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (activePrologue is { IsDisposed: false } old)
+        {
+            old.Close();
+            old.Dispose();
+        }
+        var screen = Screen.FromControl(this);
+        var overlay = new AuthorizationPrologueOverlay();
+        overlay.FormClosed += (_, _) => { if (ReferenceEquals(activePrologue, overlay)) activePrologue = null; };
+        activePrologue = overlay;
+        overlay.Present(screen.WorkingArea, DeviceDpi, modeLabel, management.SoundEnabledChecked);
+    }
+
     private void FlushEvents()
     {
-        // WinEvent hints remain queued. COM catalog reads and rebuilding hidden diagnostics
-        // must not interrupt moving thumbnails; confirmation still revalidates its target.
-        if (management.DesktopTransitionPending || management.IsOverviewTransitioning || pageTransitions.Any(transition => transition.IsActive)) return;
+        if (management.DesktopTransitionPending || management.IsOverviewTransitioning) return;
         eventTimer.Stop();
         try
         {
@@ -337,7 +435,7 @@ internal sealed partial class MainForm : Form
             RenderSnapshot();
         }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException)
-        { liveStatus.Text = $"事件更新失败：{exception.Message}；保留地图，可重新检查桌面。"; }
+        { liveStatusText = $"事件更新失败：{exception.Message}；保留地图，可重新检查桌面。"; SyncTerminalState(); }
     }
 
     private void UpdateLiveMap()
@@ -348,35 +446,68 @@ internal sealed partial class MainForm : Form
         PresentLiveMap();
     }
 
-    private bool liveMapDirty;
     private void PresentDiagnostics() { PresentLiveMap(); RenderSnapshot(); }
+
     private void PresentLiveMap()
     {
-        if (!liveMapDirty || snapshot is null || !livePreview.Visible || WindowState == FormWindowState.Minimized) return;
+        if (!liveMapDirty || snapshot is null || !IsLiveMapVisible) return;
         spatial.Synchronize(snapshot, WindowEventListener.ForegroundWindow, DateTimeOffset.UtcNow);
-        livePreview.ActiveWindowId = spatial.ActiveWindowId;
-        livePreview.Invalidate();
-        liveStatus.Text = $"真实窗口 {liveWorkspace.Windows.Count} · {(listener?.IsRunning == true ? "WinEvent 实时监听" : "手动快照")} · {snapshot.CapturedAt.ToLocalTime():HH:mm:ss}\n点击只改变地图视角；窗口相对位置保持。金框标记前台窗口，适配按钮可找回范围外的窗口。";
+        terminalHost.LiveRadar.ActiveWindowId = spatial.ActiveWindowId;
+        terminalHost.LiveRadar.InvalidateVisual();
+        liveStatusText = $"真实窗口 {liveWorkspace.Windows.Count} · {(listener?.IsRunning == true ? "WinEvent 实时监听" : "手动快照")} · {snapshot.CapturedAt.ToLocalTime():HH:mm:ss} · 金框标记前台窗口";
         liveMapDirty = false;
+        SyncTerminalState();
+    }
+
+    private void RenderSnapshot()
+    {
+        if (snapshot is null || !IsWindowsCatalogVisible) return;
+        catalogSummaryText = $"可纳入 {snapshot.Entries.Count(entry => entry.Admission.IsAdmitted)} / 扫描 {snapshot.Entries.Count} · {snapshot.CapturedAt.ToLocalTime():HH:mm:ss}";
+        if (presentedCatalogEntries is not null && presentedExcluded == showExcludedWindows && presentedCatalogEntries.SequenceEqual(snapshot.Entries))
+            return;
+
+        presentedWindowRows = snapshot.Entries.Where(entry => showExcludedWindows || entry.Admission.IsAdmitted)
+            .OrderByDescending(entry => entry.Admission.IsAdmitted)
+            .ThenByDescending(entry => entry.Observation.IsVisible)
+            .Select(entry =>
+            {
+                var window = entry.Observation;
+                var title = string.IsNullOrEmpty(window.Title) ? "（无标题）" : window.Title;
+                var statusText = entry.Admission.Description;
+                var boundsText = window.Bounds is { } b
+                    ? $"PID {window.ProcessId} · ({b.Position.X:0},{b.Position.Y:0}) {b.Size.Width:0}×{b.Size.Height:0}"
+                    : $"PID {window.ProcessId}";
+                return new TerminalWindowEntry(entry.Id ?? Guid.Empty, title, statusText, boundsText, !entry.Admission.IsAdmitted, entry.Admission.IsAdmitted ? 1 : 0);
+            }).ToArray();
+
+        presentedCatalogEntries = snapshot.Entries;
+        presentedExcluded = showExcludedWindows;
+        SyncTerminalState();
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            RhineTheme.Changed -= OnRhineThemeChanged;
+            if (activePrologue is { IsDisposed: false } p) { p.Close(); p.Dispose(); activePrologue = null; }
+            BorderlessFlatWindow.Presentation.Audio.RhineAudioEngine.DisposeAll();
             StopDesktopLifecycle();
             StopShortcutCommands();
-            foreach (var transition in pageTransitions) transition.Dispose();
             eventTimer.Dispose();
             StopPopupServices();
             listener?.Dispose();
             listener = null;
-            if (recovery is not null) { recovery.StateChanged -= RecoveryStateChanged; recovery.RecoveryCompleted -= management.ExternalRecoveryCompleted; }
+            if (recovery is not null)
+            {
+                recovery.MarkDisposed();
+                recovery.StateChanged -= RecoveryStateChanged;
+                recovery.RecoveryCompleted -= management.ExternalRecoveryCompleted;
+            }
             pendingManagerTarget = null;
             if (tray is not null) { tray.Visible = false; tray.Dispose(); tray = null; }
             trayMenu?.Dispose(); trayMenu = null;
             trayIcon.Dispose(); brandIcon.Dispose();
-            foreach (var page in verificationPages) page.Dispose();
             bookmarks?.Dispose();
             preferences?.Dispose();
         }
@@ -388,65 +519,19 @@ internal sealed partial class MainForm : Form
         base.WndProc(ref message);
         if (management is not null && IsHandleCreated && !IsDisposed) HandleDesktopMessage(ref message);
         if (message.Msg == 0x031E && popupServices && !IsDisposed && !Disposing)
-            RefreshPopupBackdrop(); // WM_DWMCOMPOSITIONCHANGED
-    }
-
-    private IReadOnlyList<InspectedWindow>? presentedCatalogEntries;
-    private bool presentedExcluded;
-    private void RenderSnapshot()
-    {
-        if (snapshot is null || !windowList.Visible || WindowState == FormWindowState.Minimized) return;
-        catalogSummary.Text = $"可纳入 {snapshot.Entries.Count(entry => entry.Admission.IsAdmitted)} / 扫描 {snapshot.Entries.Count} · {snapshot.CapturedAt.ToLocalTime():HH:mm:ss}";
-        if (presentedCatalogEntries is not null && presentedExcluded == showExcluded.Checked && presentedCatalogEntries.SequenceEqual(snapshot.Entries)) return;
-        var selected = windowList.SelectedItems.Count == 0 ? null : windowList.SelectedItems[0].Tag as Guid?;
-        windowList.BeginUpdate();
-        try
-        {
-            windowList.Items.Clear();
-            foreach (var entry in snapshot.Entries.Where(entry => showExcluded.Checked || entry.Admission.IsAdmitted)
-                .OrderByDescending(entry => entry.Admission.IsAdmitted)
-                .ThenByDescending(entry => entry.Observation.IsVisible))
-            {
-                var window = entry.Observation;
-                var item = new ListViewItem([
-                    string.IsNullOrEmpty(window.Title) ? "（无标题）" : window.Title,
-                    entry.Admission.Description, window.ProcessId.ToString(),
-                    window.OwnerHandle == 0 ? "—" : $"0x{window.OwnerHandle:X}",
-                    entry.Id?.ToString("N")[..8] ?? "—", window.ClassName
-                ])
-                { Tag = entry.Id, ForeColor = entry.Admission.IsAdmitted ? SystemColors.WindowText : SystemColors.GrayText };
-                item.Selected = entry.Id is not null && entry.Id == selected;
-                windowList.Items.Add(item);
-            }
-            presentedCatalogEntries = snapshot.Entries;
-            presentedExcluded = showExcluded.Checked;
-        }
-        finally
-        {
-            windowList.EndUpdate();
-        }
+            RefreshPopupBackdrop();
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (OwnedForms.Any(form => form.Modal && !form.IsDisposed)) return base.ProcessCmdKey(ref msg, keyData);
         if (management.HasOverview) return management.ProcessOverviewKey(keyData) || base.ProcessCmdKey(ref msg, keyData);
-        if (tabs.SelectedIndex == 0 && management.ProcessNavigationKey(keyData)) return true;
-        if (!showWithoutActivation || tabs.SelectedIndex != 1) return base.ProcessCmdKey(ref msg, keyData);
-        switch (keyData)
-        {
-            case Keys.Home:
-                Navigate(workspace.ReturnHome);
-                return true;
-            case Keys.Back:
-                Navigate(() => workspace.ReturnToPreviousView());
-                return true;
-            default:
-                return base.ProcessCmdKey(ref msg, keyData);
-        }
+        if (terminalHost.CurrentSection == TerminalSection.Home && management.ProcessNavigationKey(keyData)) return true;
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 
     internal void PresentOverview(SpatialOverviewForm overview, Action completed) => PresentOverview(new FormOverviewPresenter(overview), completed);
+
     internal void PresentOverview(IOverviewPresenter overview, Action completed)
     {
         overview.ShowInTaskbar = reviewPanel;
@@ -468,14 +553,11 @@ internal sealed partial class MainForm : Form
         try
         {
             if (!overview.WantsPresentation) { Restore(); return; }
-            // An independent, fully composed top-level host avoids stretching/recreating the popup HWND.
             var hiding = System.Diagnostics.Stopwatch.GetTimestamp();
             double? flushMs = null;
             if (!showWithoutActivation)
             {
                 Hide();
-                // Snapshot presenters need the hidden manager committed before
-                // reading pixels. A native compositor surface has no such readback.
                 if (wasVisible && overview.RequiresDesktopSnapshot)
                 {
                     var flushing = System.Diagnostics.Stopwatch.GetTimestamp(); FrostedBackdrop.FlushPresentation();
@@ -484,8 +566,6 @@ internal sealed partial class MainForm : Form
             }
             var hideMs = System.Diagnostics.Stopwatch.GetElapsedTime(hiding).TotalMilliseconds;
             overview.PreparePresentation();
-            // A COM/capture call can dispatch a queued Tab. An already cancelled
-            // overview must not create a visible host just to close it in Shown.
             if (!overview.WantsPresentation) { Restore(); return; }
             var showing = System.Diagnostics.Stopwatch.GetTimestamp();
             overview.Show(!showWithoutActivation);
@@ -493,6 +573,7 @@ internal sealed partial class MainForm : Form
         }
         catch { Restore(); throw; }
     }
+
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if (e.CloseReason == CloseReason.UserClosing && (recovery.IsRunning || OwnedForms.Any(form => form.Visible && form.Modal)))
@@ -503,6 +584,7 @@ internal sealed partial class MainForm : Form
         { e.Cancel = true; Hide(); return; }
         base.OnFormClosing(e);
     }
+
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);

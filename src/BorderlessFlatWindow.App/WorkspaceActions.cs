@@ -35,14 +35,14 @@ internal sealed class WorkspaceActions(BookmarkLibrary library, Func<PointD, Wor
         var arguments = new TextBox { Dock = DockStyle.Fill, Multiline = true, ScrollBars = ScrollBars.Vertical, Height = 85 };
         var automatic = new CheckBox { Text = "缺失时允许启动这个 EXE", AutoSize = true };
         var windows = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, DisplayMember = nameof(WindowChoice.Caption) };
-        var assign = new ChromeButton { Text = "使用所选当前窗口", AutoSize = true };
-        var save = new ChromeButton { Text = "保存启动项", AutoSize = true, Enabled = library.CanWrite };
-        var remove = new ChromeButton { Text = "从快照移除此成员（不关闭软件）", AutoSize = true, Enabled = library.CanWrite };
-        var message = new WrapLabel { AutoSize = true, Text = "参数每行一项，按原样传递。不会记录进程命令行。\n同程序多窗口身份不明确时，选择对应当前窗口后再复原。" };
+        var assign = new RhineWinButton { Text = "使用所选当前窗口", AutoSize = true };
+        var save = new RhineWinButton { Text = "保存启动项", AutoSize = true, Enabled = library.CanWrite };
+        var remove = new RhineWinButton { Text = "从快照移除此成员（不关闭软件）", AutoSize = true, Enabled = library.CanWrite };
+        var message = new RhineWrapLabel { AutoSize = true, Text = "参数每行一项，按原样传递。不会记录进程命令行。\n同程序多窗口身份不明确时，选择对应当前窗口后再复原。" };
         panel.Controls.Add(new Label { Text = "程序 EXE（完整路径）", AutoSize = true }); panel.Controls.Add(program);
         panel.Controls.Add(new Label { Text = "启动参数（每行独立一项）", AutoSize = true }); panel.Controls.Add(arguments);
         panel.Controls.Add(automatic); panel.Controls.Add(windows); panel.Controls.Add(assign); panel.Controls.Add(save); panel.Controls.Add(remove); panel.Controls.Add(message);
-        var close = new ChromeButton { Text = "关闭", DialogResult = DialogResult.Cancel, AutoSize = true }; panel.Controls.Add(close); dialog.CancelButton = close;
+        var close = new RhineWinButton { Text = "关闭", DialogResult = DialogResult.Cancel, AutoSize = true }; panel.Controls.Add(close); dialog.CancelButton = close;
         dialog.Controls.Add(panel); dialog.Controls.Add(list);
         void Render(Guid? selected = null)
         {
@@ -83,7 +83,7 @@ internal sealed class WorkspaceActions(BookmarkLibrary library, Func<PointD, Wor
             if (list.SelectedItem is WorkspaceMember member)
             { library.UpdateWorkspaceMembers(id, library.Collection.Items.First(e => e.Id == id).Layout!.Windows.Where(m => m.Id != member.Id).ToArray()); message.Text = library.Message; Render(); }
         };
-        Render(); ChromeTheme.Apply(dialog); return dialog;
+        Render(); RhineWinForms.Apply(dialog); return dialog;
     }
     private sealed record WindowChoice(WorkspaceCandidate Candidate)
     { public string Caption => Path.GetFileName(Candidate.Executable) + " · " + Candidate.Label; }

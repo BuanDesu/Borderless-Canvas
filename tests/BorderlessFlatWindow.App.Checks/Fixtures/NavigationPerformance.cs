@@ -61,7 +61,7 @@ internal sealed partial class ManagedCanvasControl
 {
     internal object MeasureFrames(WindowCatalogSnapshot snapshot)
     {
-        automaticAdmission.Checked = false;
+        SetAutomaticAdmission(false);
         if (session?.IsRunning != true) session!.Start([], DateTimeOffset.UtcNow);
         lastSnapshot = snapshot;
         return MainForm.Measure("unchanged-navigation-frame", snapshot.Entries.Count, NavigationFrame);

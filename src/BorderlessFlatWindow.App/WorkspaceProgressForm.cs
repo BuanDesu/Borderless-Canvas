@@ -6,14 +6,14 @@ internal sealed class WorkspaceProgressForm : Form
 {
     private readonly ListBox results = new() { Dock = DockStyle.Fill, HorizontalScrollbar = true };
     private readonly Label summary = new() { Dock = DockStyle.Top, Height = 56, Padding = new(12) };
-    private readonly ChromeButton cancel = new() { Text = "取消复原", Dock = DockStyle.Bottom, Height = 44 };
+    private readonly RhineWinButton cancel = new() { Text = "取消复原", Dock = DockStyle.Bottom, Height = 44 };
     private bool active;
     internal event Action? CancelRequested;
     internal WorkspaceProgressForm(string name, bool synthetic)
     {
         Text = "工作区 · " + name; ClientSize = new(560, 300); ShowInTaskbar = false; StartPosition = FormStartPosition.CenterScreen;
         if (synthetic) Opacity = 0;
-        Controls.Add(results); Controls.Add(summary); Controls.Add(cancel); ChromeTheme.Apply(this);
+        Controls.Add(results); Controls.Add(summary); Controls.Add(cancel); RhineWinForms.Apply(this);
         cancel.Click += (_, _) => { if (active) CancelRequested?.Invoke(); else Close(); };
         FormClosing += (_, _) => { if (active) CancelRequested?.Invoke(); };
     }

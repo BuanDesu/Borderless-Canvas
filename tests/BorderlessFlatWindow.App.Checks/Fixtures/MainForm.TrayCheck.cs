@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using BorderlessFlatWindow.Application.Recovery;
+using BorderlessFlatWindow.Presentation.Views;
 using BorderlessFlatWindow.Windows;
 using BorderlessFlatWindow.Windows.Recovery;
 
@@ -22,7 +23,7 @@ internal sealed partial class MainForm
             if (Visible || pendingManagerTarget != ManagerTarget.Recovery) throw new InvalidOperationException("Tray opened before overview completion or lost the latest target.");
         }, () =>
         {
-            if (!Visible || pendingManagerTarget is not null || !ReferenceEquals(tabs.SelectedTab, recovery.Parent)) throw new InvalidOperationException("Deferred tray action did not complete after overview cleanup.");
+            if (!Visible || pendingManagerTarget is not null || terminalHost.CurrentSection != TerminalSection.Recovery) throw new InvalidOperationException("Deferred tray action did not complete after overview cleanup.");
         });
         management.SetTransparentMenusForCheck();
         CheckInputStatusTrayAction();
@@ -144,11 +145,11 @@ internal sealed partial class MainForm
         foreach (var invalid in new[] { "{}", "null", "{\"Results\":[]}", "{\"Remaining\":0}", "{\"Results\":[],\"Remaining\":1}",
             "{\"Results\":[{\"EntryId\":\"11111111-1111-1111-1111-111111111111\",\"Outcome\":\"Failed\",\"Detail\":\"fixture\"}],\"Remaining\":0}" })
         {
-            try { RecoveryDiagnosticsControl.ParseReport(invalid, 0); }
+            try { RecoveryController.ParseReport(invalid, 0); }
             catch (System.Text.Json.JsonException) { continue; }
             throw new InvalidOperationException("Malformed recovery report was accepted.");
         }
-        try { RecoveryDiagnosticsControl.ParseReport("{\"Results\":[],\"Remaining\":0}", 0, journal.Entries.Select(entry => entry.Id).ToHashSet());
+        try { RecoveryController.ParseReport("{\"Results\":[],\"Remaining\":0}", 0, journal.Entries.Select(entry => entry.Id).ToHashSet());
             throw new InvalidOperationException("Missing recovery batch was accepted as success."); }
         catch (System.Text.Json.JsonException) { }
         Console.WriteLine("PASS Actual independent recovery process updates tray busy/completed states, blocks close, validates report and releases a synthetic unarmed journal without desktop movement");

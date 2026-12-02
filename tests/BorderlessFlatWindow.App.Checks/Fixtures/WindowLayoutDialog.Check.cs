@@ -42,7 +42,9 @@ internal sealed partial class ManagedCanvasControl
             if (active is null) throw new InvalidOperationException("Synthetic foreground target is missing.");
             foreach (var theme in new[] { "light", "dark" })
             {
-                ChromeTheme.SetPalette(MonetPalette.FromSeed(0xff549a95, theme == "dark"));
+                BorderlessFlatWindow.Presentation.DesignSystem.RhineTheme.SetOverrideForChecks(theme == "dark"
+            ? BorderlessFlatWindow.Presentation.DesignSystem.RhinePalette.TerminalDark
+            : BorderlessFlatWindow.Presentation.DesignSystem.RhinePalette.ClinicalLight);
                 foreach (var scale in count == 10 ? new[] { 1f, 1.5f, 2f } : new[] { 1f })
                 for (var iteration = 1; iteration <= 2; iteration++)
                 {
@@ -76,7 +78,7 @@ internal sealed partial class ManagedCanvasControl
                 dialog.CheckGroupControls(entries);
             }
         }
-        ChromeTheme.SetPalette(DesktopColors.At(Screen.PrimaryScreen!.Bounds));
+        BorderlessFlatWindow.Presentation.DesignSystem.RhineTheme.SetOverrideForChecks(null);
         if (WindowEventListener.ForegroundWindow != currentForeground) throw new InvalidOperationException("Layout fixture changed foreground.");
         File.WriteAllText(Path.Combine(output, "readiness.json"), JsonSerializer.Serialize(measurements, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine("PASS Layout selector swaps slots, routes number keys and renders both themes at three synthetic scales; no desktop input or movement");

@@ -30,8 +30,7 @@ internal sealed partial class MainForm
             if (!File.ReadAllBytes(settings).SequenceEqual(invalid) || broken.preferences.Current != expected || broken.preferences.CanSave)
                 throw new InvalidOperationException("Degraded UI discarded current choices or overwrote invalid settings.");
             broken.Opacity = 0; broken.Show(); broken.PreparePopupSmoke(); System.Windows.Forms.Application.DoEvents();
-            using var image = new Bitmap(broken.Width, broken.Height);
-            broken.DrawToBitmap(image, new Rectangle(Point.Empty, broken.Size));
+            using var image = broken.RenderSmokeBitmap();
             image.Save(Path.Combine(directory, "settings-invalid-smoke.png")); broken.Hide();
         }
         if (WindowEventListener.ForegroundWindow != foreground || File.Exists(journal)) throw new InvalidOperationException("Preference restart fixture touched foreground or recovery ownership.");

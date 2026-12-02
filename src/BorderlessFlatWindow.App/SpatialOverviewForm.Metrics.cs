@@ -8,7 +8,7 @@ internal sealed partial class SpatialOverviewForm
 {
     internal static string? MotionMetricsPath { get => OverviewRuntimeOptions.MetricsPath; set => OverviewRuntimeOptions.MetricsPath = value; }
     private readonly List<double> motionSamples = [], motionTimes = [];
-    private double prepareMilliseconds, captureMilliseconds, sceneSnapshotMilliseconds, uploadMilliseconds;
+    private double prepareMilliseconds, captureMilliseconds, uploadMilliseconds;
     private double rawCaptureMilliseconds, focusEligibilityMilliseconds, focusCloneMilliseconds, focusRecheckMilliseconds;
     private bool backdropCaptured;
     private string readbackBackend = "None";
@@ -33,7 +33,7 @@ internal sealed partial class SpatialOverviewForm
         var record = new
         {
             Width, Height, Dpi = DeviceDpi, Tier = CompositionSurface.RenderingTier,
-            Renderer = scene is null ? "Legacy" : "RetainedScene",
+            Renderer = "RetainedScene",
             PreviewCount = animationPreviewCount, Frames = motionTimes.Count,
             SceneReused = reusedScene,
             HostPrepared = IdlePreparationMilliseconds > 0,
@@ -54,7 +54,7 @@ internal sealed partial class SpatialOverviewForm
             PreviewSyncMs = previewSyncMilliseconds, PreviewSyncCalls = previewSyncCalls,
             RequestToFirstCallbackMs = requestTimestamp > 0 && firstCallbackTimestamp >= requestTimestamp
                 ? Stopwatch.GetElapsedTime(requestTimestamp, firstCallbackTimestamp).TotalMilliseconds : 0,
-            SceneSnapshotMs = sceneSnapshotMilliseconds, UploadMs = uploadMilliseconds,
+            SceneSnapshotMs = 0d, UploadMs = uploadMilliseconds,
             FirstFrameMs = motionTimes[0], FrameGapP95Ms = Percentile(gaps, .95),
             FrameGapMaxMs = gaps.LastOrDefault(), CallbackP95Ms = Percentile(work, .95),
             CallbackMaxMs = work.LastOrDefault()

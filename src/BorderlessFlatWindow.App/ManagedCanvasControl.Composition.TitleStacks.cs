@@ -77,8 +77,9 @@ internal sealed partial class ManagedCanvasControl
                 visible.Add(railKey);
                 if (!titleRails.TryGetValue(railKey, out var rail))
                     titleRails.Add(railKey, rail = new(id => QueueTitleSelection(owner, id, true, key, monitor.Identity), ApplicationIcon));
-                rail.Present(bounds, area, monitor.EffectiveDpi ?? 96, tabs, stack.ActiveWindow, stack.ExposedTitles, animate, DesktopColors.For(monitor.DeviceName),
-                    aboveActiveWindow: ordinaryForeground && tabs.Any(tab => tab.Identity.Handle == foreground));
+                rail.Present(bounds, area, monitor.EffectiveDpi ?? 96, tabs, stack.ActiveWindow, stack.ExposedTitles, animate,
+                    aboveActiveWindow: ordinaryForeground && tabs.Any(tab => tab.Identity.Handle == foreground),
+                    workArea: monitor.WorkArea);
             }
         }
         foreach (var key in titleRails.Keys.Where(key => !visible.Contains(key)).ToArray())

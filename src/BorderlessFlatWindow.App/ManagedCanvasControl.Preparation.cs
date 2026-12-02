@@ -29,24 +29,27 @@ internal sealed partial class ManagedCanvasControl
         var atlas = openedAtlas ?? CreateCanvasOverviewAtlas(owner.Workspace, displays, windows);
         var viewports = displays.Select(m => atlas?.Project(owner.Workspace.CameraFor(m).Bounds, owner.Workspace.CanvasIdFor(m))
             ?? owner.Workspace.CameraFor(m).Bounds).ToArray();
+        var palette = BorderlessFlatWindow.Presentation.DesignSystem.RhineTheme.Current;
         return new(owner, new(viewports[0].Position, viewports[0].Size), atlas is null ? windows : windows.Select(atlas.Project), displays, bookmarks.Collection.Items,
-            bookmarks.CanWrite, bookmarks.Message, displays.SelectMany(m => { var p = DesktopColors.For(m.DeviceName); return new[] { p.Primary.ToArgb(), p.Panel.ToArgb() }; }),
-            overviewAnimation.Checked, host.OverviewShowsInTaskbar, viewports,
-            atlas is null ? null : displays.Select(m => atlas.Offset(owner.Workspace.CanvasIdFor(m))));
+            bookmarks.CanWrite, bookmarks.Message, displays.SelectMany(_ => new[] { palette.SignalPhosphor.ToArgb(), palette.SurfaceElevated.ToArgb() }),
+            overviewAnimationChecked, host.OverviewShowsInTaskbar, viewports,
+            atlas is null ? null : displays.Select(m => atlas.Offset(owner.Workspace.CanvasIdFor(m))),
+            transitionStyle, wallpaperPortalsChecked);
     }
 
     private IOverviewPresenter CreateOverview(OverviewPreparationSnapshot snapshot)
     {
         var area = snapshot.Monitors[0].WorkArea;
         var viewports = snapshot.Viewports.ToArray();
-        var palettes = snapshot.Monitors.Select(m => DesktopColors.For(m.DeviceName)).ToArray();
         var primary = Array.FindIndex(snapshot.Monitors.ToArray(), m => m.IsPrimary);
         IOverviewPresenter result = OverviewRuntimeOptions.UseNative
             ? new NativeOverviewPresenter(snapshot.Windows, snapshot.Camera, area, bookmarks, viewports, snapshot.Animate, snapshot.ShowInTaskbar,
-                displayIdentities: snapshot.Monitors.Select(m => m.Identity).ToArray(), canvasOffsets: snapshot.CanvasOffsets, palettes: palettes, primaryViewport: primary)
-        : new FormOverviewPresenter(new(snapshot.Windows, snapshot.Camera, new(area.Left, area.Top, area.Width, area.Height),
+                displayIdentities: snapshot.Monitors.Select(m => m.Identity).ToArray(), canvasOffsets: snapshot.CanvasOffsets, palettes: null, primaryViewport: primary,
+                transitionStyle: snapshot.TransitionStyle, wallpaperPortals: snapshot.WallpaperPortals)
+            : new FormOverviewPresenter(new(snapshot.Windows, snapshot.Camera, new(area.Left, area.Top, area.Width, area.Height),
             bookmarks: bookmarks, viewports: viewports, animate: snapshot.Animate,
-            displayIdentities: snapshot.Monitors.Select(m => m.Identity).ToArray(), canvasOffsets: snapshot.CanvasOffsets, palettes: palettes, primaryViewport: primary) { ShowInTaskbar = snapshot.ShowInTaskbar });
+            displayIdentities: snapshot.Monitors.Select(m => m.Identity).ToArray(), canvasOffsets: snapshot.CanvasOffsets, palettes: null, primaryViewport: primary,
+            transitionStyle: snapshot.TransitionStyle, wallpaperPortals: snapshot.WallpaperPortals) { ShowInTaskbar = snapshot.ShowInTaskbar });
         result.SetWorkspaceActions(WorkspaceCommands(() => result.SelectedDisplayIdentity));
         return result;
     }
