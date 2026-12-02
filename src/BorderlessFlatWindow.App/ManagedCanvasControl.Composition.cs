@@ -25,11 +25,6 @@ internal sealed partial class ManagedCanvasControl
 
     private void InitializeComposition(string? path)
     {
-        commandDeck.CompositionRequested += ShowCompositionMenu;
-        commandDeck.ModeRequested += paging =>
-        {
-            if (session?.Workspace.Paging != paging) ChangeCompositionMode(paging);
-        };
         compositionSave.Tick += (_, _) => SaveComposition();
         automaticTilingTimer.Tick += (_, _) => RunAutomaticTiling();
         if (path is null) return;
@@ -86,15 +81,45 @@ internal sealed partial class ManagedCanvasControl
         ScheduleAutomaticTiling();
     }
 
+    private string compositionLabelText = "构图 · 自由画布";
+    internal string CompositionLabelText => compositionLabelText;
+    internal bool IsPagingMode => session is { } owner ? owner.Workspace.Paging : lastSavedPaging;
+
+    internal void SetCompositionPaging(bool paging)
+    {
+        if (!CanUsePanelCommands || IsDisposed || Disposing) return;
+        if (session is { IsRunning: true })
+        {
+            ChangeCompositionMode(paging);
+            return;
+        }
+        EndNavigationForEditing();
+        lastSavedPaging = paging;
+        session?.RestorePaging(paging, lastSavedPages);
+        try
+        {
+            if (tilingStore is not null && !tilingWriteDisabled)
+                tilingStore.Save(tilings, paging, lastSavedPages);
+        }
+        catch (Exception error) when (Expected(error))
+        {
+            tilingWriteDisabled = true;
+            tilingWarning = "本次构图修改仍保留在会话中。写入本地布局失败，已有文件保留。";
+        }
+        compositionLabelText = paging ? "构图 · 无限翻页" : "构图 · 自由画布";
+        InvalidateOverviewPreparation();
+        RefreshState();
+    }
+
     private void RefreshCompositionView()
     {
         if (session is not { } owner) return;
         var display = owner.ActiveDisplay;
         var region = CurrentTiling(owner, display);
         var page = owner.Workspace.IsPaged(display) ? owner.Workspace.PageFor(display) : (CanvasPage?)null;
-        commandDeck.SetComposition(page is { } coordinate ? region?.Region.Name is { Length: > 0 } name
+        compositionLabelText = page is { } coordinate ? region?.Region.Name is { Length: > 0 } name
                 ? $"{name} · 页 {coordinate}" : $"构图 · 页 {coordinate}"
-            : region?.Region.Enabled == true ? "构图 · 区域平铺" : "构图 · 自由画布");
+            : region?.Region.Enabled == true ? "构图 · 区域平铺" : "构图 · 自由画布";
         if (owner.IsRunning && !owner.HasPending && (owner.Workspace.Paging != lastSavedPaging
             || !SameSavedPages(owner.Workspace.SavedPages, lastSavedPages))) ScheduleCompositionSave();
     }
@@ -256,7 +281,7 @@ internal sealed partial class ManagedCanvasControl
             Add($"向下翻页  {GlobalNavigationInput.Describe(preferredBindings.PageDown)}", () => MoveCompositionPad(new(0, 1)));
         }
         if (tilingWarning is { } warning) compositionMenu.Items.Add(warning).Enabled = false;
-        ChromeTheme.StyleMenu(compositionMenu);
+        RhineMenuRenderer.Style(compositionMenu);
         compositionMenu.Show(pointer);
     }
 
@@ -265,6 +290,7 @@ internal sealed partial class ManagedCanvasControl
         if (session is not { } owner || !CanArrange) return;
         EndNavigationForEditing();
         if (!owner.SetPaging(paging, DateTimeOffset.UtcNow)) { notice = owner.Message; RefreshState(); return; }
+        BorderlessFlatWindow.Presentation.Audio.RhineAudioEngine.Play(BorderlessFlatWindow.Presentation.Audio.RhineAudioCue.Lock);
         pageWheel = null;
         ScheduleCompositionSave();
         InvalidateOverviewPreparation();

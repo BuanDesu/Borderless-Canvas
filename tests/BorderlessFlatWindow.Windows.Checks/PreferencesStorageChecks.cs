@@ -34,7 +34,7 @@ internal static class PreferencesStorageChecks
     private static UserPreferences Custom => new(new(false, false, true, 330, pointerSpeed: 1.75), ManualNavigationShortcut.ControlAltN, false, false, false, false)
         { Bindings = NavigationKeyBindings.Default with { Touch = new(7, 0x54), Home = new(3, 0x48), Back = new(3, 0x42), Layout = new(7, 0x4C),
                 CyclePrevious = new(7, 0x59), PageLeft = new(15, 0x25), OperationWheelModifiers = 6 },
-            Theme = AppearanceTheme.System };
+            Theme = AppearanceTheme.System, Transition = TransitionEffectKind.Iris, ShowPrologue = false, WallpaperPortals = false, SoundEnabled = false, SoundVolume = 0.35 };
     private static void Require(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
     private static void Throws<T>(Action action) where T : Exception
     { try { action(); } catch (T) { return; } throw new InvalidOperationException("Expected " + typeof(T).Name); }
@@ -48,7 +48,7 @@ internal static class PreferencesStorageChecks
         using var reopened = new JsonPreferencesStore(path); Require(reopened.Load() == Custom && reopened.CanWrite, "Preferences did not survive reopening.");
         using var json = JsonDocument.Parse(File.ReadAllText(path));
         var keys = json.RootElement.EnumerateObject().Select(p => p.Name).Order().ToArray();
-        Require(keys.SequenceEqual(new[] { "Version", "VerticalWheel", "HorizontalWheel", "TwoButtonDrag", "WheelDistance", "Shortcut", "AutomaticAdmission", "FollowWallpaper", "AnimateOverview", "EdgePan", "PointerSpeed", "ShortcutMenu", "KeyBindings", "Theme" }.Order()), "Unexpected runtime/identity fields were persisted.");
+        Require(keys.SequenceEqual(new[] { "Version", "VerticalWheel", "HorizontalWheel", "TwoButtonDrag", "WheelDistance", "Shortcut", "AutomaticAdmission", "FollowWallpaper", "AnimateOverview", "EdgePan", "PointerSpeed", "ShortcutMenu", "KeyBindings", "Theme", "Transition", "ShowPrologue", "WallpaperPortals", "SoundEnabled", "SoundVolume" }.Order()), "Unexpected runtime/identity fields were persisted.");
         Require(!json.RootElement.GetProperty("EdgePan").GetBoolean(), "The legacy field must keep edge movement off after rollback.");
     }
     private static void InvalidFiles()
@@ -64,7 +64,9 @@ internal static class PreferencesStorageChecks
             n => n["KeyBindings"]!["Home"]!.AsObject().Remove("Modifiers"), n => n["Theme"] = 99,
             n => n.AsObject().Remove("Theme"), n => n["KeyBindings"]!.AsObject().Remove("Layout"),
             n => n["KeyBindings"]!.AsObject().Remove("CycleNext"), n => n["KeyBindings"]!.AsObject().Remove("OperationWheelModifiers"),
-            n => n["KeyBindings"]!["OperationWheelModifiers"] = 1 })
+            n => n["KeyBindings"]!["OperationWheelModifiers"] = 1, n => n["Transition"] = 99,
+            n => n.AsObject().Remove("ShowPrologue"), n => n.AsObject().Remove("WallpaperPortals"),
+            n => n.AsObject().Remove("SoundEnabled"), n => n["SoundVolume"] = 1.5 })
         { var node = JsonNode.Parse(valid)!; mutation(node); samples.Add(node.ToJsonString()); }
         foreach (var sample in samples)
         {
@@ -132,7 +134,16 @@ internal static class PreferencesStorageChecks
             && File.ReadAllText(path) == versionTwo, "Version-two migration lost old choices, enabled manual keys or rewrote the file.");
         store.Save(Custom);
         var migratedDocument = JsonNode.Parse(File.ReadAllText(path))!;
-        Require(migratedDocument["Version"]!.GetValue<int>() == 6, "Operation wheel choices did not persist in v6.");
+        Require(migratedDocument["Version"]!.GetValue<int>() == 7, "v7 UI/audio preferences did not persist in v7.");
+        migratedDocument["Version"] = 6;
+        foreach (var v7Key in new[] { "Transition", "ShowPrologue", "WallpaperPortals", "SoundEnabled", "SoundVolume" })
+            migratedDocument.AsObject().Remove(v7Key);
+        var versionSix = migratedDocument.ToJsonString();
+        File.WriteAllText(path, versionSix);
+        var fromSix = store.Load()!;
+        Require(fromSix.Bindings == Custom.Bindings && fromSix.Transition == TransitionEffectKind.Scan
+            && fromSix.ShowPrologue && fromSix.WallpaperPortals && fromSix.SoundEnabled
+            && File.ReadAllText(path) == versionSix, "Version-six migration failed or rewrote file.");
         var keys = migratedDocument["KeyBindings"]!;
         migratedDocument["Version"] = 5;
         keys.AsObject().Remove("OperationWheelModifiers");
@@ -165,7 +176,7 @@ internal static class PreferencesStorageChecks
             && migrated.Bindings.Layout != migrated.Bindings.Touch && migrated.Bindings.Home == Custom.Bindings.Home
             && migrated.Navigation == Custom.Navigation && migrated.AutomaticAdmission == Custom.AutomaticAdmission
             && File.ReadAllText(path) == previousText, "Version-three migration changed existing bindings or settings.");
-        store.Save(Custom); Require(store.Load() == Custom, "The migrated settings could not be saved as v6.");
+        store.Save(Custom); Require(store.Load() == Custom, "The migrated settings could not be saved as v7.");
     }
 
     private static void CompositionStorage()

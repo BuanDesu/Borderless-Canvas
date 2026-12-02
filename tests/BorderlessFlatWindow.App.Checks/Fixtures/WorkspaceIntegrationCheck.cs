@@ -25,7 +25,7 @@ internal sealed partial class ManagedCanvasControl
     internal void CheckWorkspaceIntegration(SchedulingCatalog fixtureCatalog)
     {
         if (globalInput is not null || session?.IsRunning == true || layout is null) throw new InvalidOperationException("Synthetic fixture required.");
-        automaticAdmission.Checked = false; session!.Dispose();
+        automaticAdmissionChecked = false; session!.Dispose();
         var port = new WorkspaceUiWindows(this, fixtureCatalog);
         session = new(() => new(new WorkspaceUiStore(), port), port, layout, bookmarks.Collection);
         var primary = layout.Primary.WorkArea;
@@ -80,16 +80,16 @@ internal sealed partial class ManagedCanvasControl
             var arguments = panel.Controls.OfType<TextBox>().Single(t => t.Multiline);
             var automatic = panel.Controls.OfType<CheckBox>().Single();
             arguments.Text = "two words\r\nliteral\"quote\r\n& literal";
-            panel.Controls.OfType<ChromeButton>().Single(b => b.Text == "保存启动项").PerformClick();
+            panel.Controls.OfType<RhineWinButton>().Single(b => b.Text == "保存启动项").PerformClick();
             var edited = bookmarks.Collection.Items.Single(b => b.Id == saved.Id).Layout!.Windows[0];
             if (edited.Id != saved.Layout!.Windows[0].Id || edited.Launch?.Arguments.SequenceEqual(new[] { "two words", "literal\"quote", "& literal" }) != true)
                 throw new InvalidOperationException("Actual member editor lost stable identity or literal arguments.");
             automatic.Checked = false;
-            panel.Controls.OfType<ChromeButton>().Single(b => b.Text == "保存启动项").PerformClick();
+            panel.Controls.OfType<RhineWinButton>().Single(b => b.Text == "保存启动项").PerformClick();
             if (bookmarks.Collection.Items.Single(b => b.Id == saved.Id).Layout!.Windows[0].Launch is not null)
                 throw new InvalidOperationException("Actual member editor ignored disabled auto-launch.");
             var liveBefore = fixtureCatalog.Current.Entries.Count;
-            panel.Controls.OfType<ChromeButton>().Single(b => b.Text.StartsWith("从快照移除此成员", StringComparison.Ordinal)).PerformClick();
+            panel.Controls.OfType<RhineWinButton>().Single(b => b.Text.StartsWith("从快照移除此成员", StringComparison.Ordinal)).PerformClick();
             if (bookmarks.Collection.Items.Single(b => b.Id == saved.Id).Layout!.Windows.Count != 1 || fixtureCatalog.Current.Entries.Count != liveBefore)
                 throw new InvalidOperationException("Removing a saved member closed a live application or failed to persist.");
             editor.Close();
@@ -106,15 +106,46 @@ internal sealed partial class ManagedCanvasControl
         if (WorkspaceRestoring || workspaceRestoreTimer.Enabled || session.NavigationSuspended)
             throw new InvalidOperationException("Desktop transition retained a workspace task or timer.");
         SetDesktopTransitionPending(false);
-        using (var presenter = new NativeOverviewPresenter([], session.Workspace.Camera, layout.Primary.WorkArea, bookmarks,
-            [session.Workspace.Camera.Bounds], animate: false, showWithoutActivation: true))
+        var camera = session.Workspace.Camera;
+        RectD[] viewports = [camera.Bounds, new(camera.Position + new PointD(camera.ViewportSize.Width * 2, 0), camera.ViewportSize)];
+        string[] displayIds = ["preview-primary", "preview-secondary"];
+        PointD[] canvasOffsets = [PointD.Zero, viewports[1].Position - camera.Position];
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        using (var native = new NativeOverviewPresenter([], camera, primary, bookmarks, viewports, animate: false,
+            showWithoutActivation: true, displayIdentities: displayIds, canvasOffsets: canvasOffsets))
         {
-            presenter.SetWorkspaceActions(WorkspaceCommands());
-            var view = typeof(NativeOverviewPresenter).GetField("view", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(presenter)!;
-            var open = (Action<Guid>)view.GetType().GetField("WorkspaceOpenRequested", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(view)!;
-            open(saved.Id);
-            if (presenter.ConfirmedWorkspaceId != saved.Id || presenter.ConfirmedCameraPosition is not null)
-                throw new InvalidOperationException("Workspace card lost its stable ID and fell back to a camera-only confirmation.");
+            native.PrepareHiddenHost();
+            var view = (BorderlessFlatWindow.Presentation.SpatialOverviewView)typeof(NativeOverviewPresenter).GetField("view", fields)!.GetValue(native)!;
+            CheckCard(native, view);
+        }
+        using (var host = new SpatialOverviewForm([], camera, new(primary.Left, primary.Top, primary.Width, primary.Height),
+            showWithoutActivation: true, bookmarks: bookmarks, viewports: viewports, animate: false, displayIdentities: displayIds, canvasOffsets: canvasOffsets))
+        using (var fallback = new FormOverviewPresenter(host))
+        {
+            fallback.PrepareHiddenHost();
+            var scene = host.Controls.OfType<BorderlessFlatWindow.Presentation.SpatialOverviewScene>().Single();
+            CheckCard(fallback, (BorderlessFlatWindow.Presentation.SpatialOverviewView)scene.Child);
+            if (host.DialogResult != DialogResult.OK)
+                throw new InvalidOperationException("The fallback host cancelled a confirmed workspace.");
+        }
+        void CheckCard(IOverviewPresenter presenter, BorderlessFlatWindow.Presentation.SpatialOverviewView view)
+        {
+            presenter.SetWorkspaceActions(WorkspaceCommands(() => presenter.SelectedDisplayIdentity));
+            view.StepViewport(1);
+            var card = FindCard(view, "工作区 " + saved.Name) ?? throw new InvalidOperationException("Workspace card disappeared on the selected display.");
+            var click = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice,
+                Environment.TickCount, System.Windows.Input.MouseButton.Left) { RoutedEvent = System.Windows.UIElement.MouseLeftButtonDownEvent };
+            card.RaiseEvent(click);
+            if (!click.Handled || presenter.ConfirmedWorkspaceId != saved.Id || presenter.ConfirmedCameraPosition is not null
+                || presenter.SelectedDisplayIdentity != displayIds[1])
+                throw new InvalidOperationException("The overview lost the stable workspace ID or the selected display.");
+        }
+        static System.Windows.UIElement? FindCard(System.Windows.DependencyObject element, string name)
+        {
+            if (element is System.Windows.UIElement card && System.Windows.Automation.AutomationProperties.GetName(card) == name) return card;
+            for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(element); i++)
+                if (FindCard(System.Windows.Media.VisualTreeHelper.GetChild(element, i), name) is { } found) return found;
+            return null;
         }
         var legacy = bookmarks.Add("Legacy", new(20, 30))!; OpenWorkspace(legacy.Id);
         if (WorkspaceRestoring || workspaceRestoreTimer.Enabled || session.Workspace.Camera.Position != legacy.CameraPosition || port.Starts != starts)

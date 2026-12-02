@@ -72,7 +72,7 @@ internal static class NativeBackdropCheck
             samples.Clear(); statuses.Clear(); state = readbacks = 0; ncSet = alphaSet = null; backdrop = null; gateAccepted = false;
             background.Pattern = 0; background.Refresh();
             var camera = new Camera2D(PointD.Zero, bounds.Size);
-            view = new(new SpatialOverviewSession([], camera, bounds.Size), camera.Position, camera.ViewportSize, [camera.Bounds], ChromeTheme.Accents);
+            view = new(new SpatialOverviewSession([], camera, bounds.Size), camera.Position, camera.ViewportSize, [camera.Bounds], null);
             var mode = modes[index];
             surface = new(view, bounds, (handle, allowNative) =>
             {

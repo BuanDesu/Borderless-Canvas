@@ -57,7 +57,9 @@ internal sealed partial class ManagedCanvasControl
         var snapshot = new WorkspaceSnapshot(workspaceSession, 96, Array.AsReadOnly(members.ToArray()));
         snapshot.Validate(); return snapshot;
     }
-    private WorkspaceActions WorkspaceCommands(Func<string?>? selectedDisplay = null) => new(bookmarks, camera => CaptureWorkspace(camera, selectedDisplay?.Invoke()), () => WorkspaceCandidates(catalog.Current),
+    internal bool CanCaptureWorkspace => CanJumpToBookmark && !WorkspaceRestoring && !workspaceStarting && !workspaceOperation
+        && session is { HasPending: false };
+    internal WorkspaceActions WorkspaceCommands(Func<string?>? selectedDisplay = null) => new(bookmarks, camera => CaptureWorkspace(camera, selectedDisplay?.Invoke()), () => WorkspaceCandidates(catalog.Current),
         (member, window) => workspaceBindings[member] = window);
     internal void OpenWorkspace(Guid id, string? display = null)
     {

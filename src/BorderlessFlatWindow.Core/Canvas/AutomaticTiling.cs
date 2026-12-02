@@ -13,8 +13,8 @@ public sealed record AutomaticTilingPlan(IReadOnlyList<AutomaticTilePlacement> P
 /// <summary>Plans geometry in world units. Membership order is independent of the saved tree shape.</summary>
 public static class AutomaticTiling
 {
-    private const double TitleHeight = 30;
-    private const double OverflowHeight = 32;
+    private const double TitleHeight = 42;
+    private const double OverflowHeight = 38;
     private const double MaxTitleFraction = .30;
     private static readonly SizeD ReadableTile = new(144, 96);
     private const double ReadableRowHeight = 144;

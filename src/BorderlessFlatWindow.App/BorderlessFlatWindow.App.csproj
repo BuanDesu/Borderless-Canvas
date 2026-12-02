@@ -11,8 +11,6 @@
   <ItemGroup>
     <ProjectReference Include="../BorderlessFlatWindow.Presentation/BorderlessFlatWindow.Presentation.csproj" />
     <EmbeddedResource Include="Assets/*.ico" />
-    <EmbeddedResource Include="Assets/Fonts/*.ttf" />
-    <EmbeddedResource Include="Assets/*.svg" />
     <Content Include="Assets/Licenses/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="../BorderlessFlatWindow.Application/BorderlessFlatWindow.Application.csproj" />
     <ProjectReference Include="../BorderlessFlatWindow.Windows/BorderlessFlatWindow.Windows.csproj" />

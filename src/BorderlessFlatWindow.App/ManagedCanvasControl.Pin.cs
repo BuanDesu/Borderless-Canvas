@@ -1,5 +1,6 @@
 using BorderlessFlatWindow.Application.Discovery;
 using BorderlessFlatWindow.Application.Management;
+using BorderlessFlatWindow.Presentation.Audio;
 using BorderlessFlatWindow.Windows;
 
 namespace BorderlessFlatWindow.App;
@@ -17,16 +18,12 @@ internal sealed partial class ManagedCanvasControl
     private PinRequest? pendingPin;
     private bool pinScheduled;
     private bool pinDisposed;
-    internal Control WindowScopeControls => selector;
-    private void InitializePinControls()
+
+    internal void ToggleSelectedCandidatePin(Guid? id)
     {
-        var button = new ChromeButton { Text = "切换所选便签", AutoSize = true, Dock = DockStyle.Bottom };
-        button.Click += (_, _) =>
-        {
-            if (candidates.SelectedItem is Candidate selected && lastSnapshot?.Entries.FirstOrDefault(entry => entry.Id == selected.Id)?.Observation.Identity is { } identity)
-                RequestPinToggle(identity.Handle, identity);
-        };
-        selector.Controls.Add(button);
+        var targetId = id ?? selectedCandidateId;
+        if (targetId is { } chosen && lastSnapshot?.Entries.FirstOrDefault(entry => entry.Id == chosen)?.Observation.Identity is { } identity)
+            RequestPinToggle(identity.Handle, identity);
     }
     private void ToggleFocusedPin()
     {
@@ -74,6 +71,8 @@ internal sealed partial class ManagedCanvasControl
                     if (session?.IsRunning == true && (!session.AddWindows([entry], DateTimeOffset.UtcNow, preservePhysicalPosition: true)))
                     { WindowPinMarker.Set(identity, true); notice = session.Message; return; }
                     fixedWindows.Remove(identity); notice = "已取消便签，从当前位置返回画布。";
+                    RhineAudioEngine.Play(RhineAudioCue.Back);
+                    if (entry.Observation.Bounds is { } unpinBounds) TryFlashPhysicalRect(unpinBounds, phosphor: false, label: "UNLOCK // CANVAS");
                 }
                 else
                 {
@@ -81,6 +80,8 @@ internal sealed partial class ManagedCanvasControl
                     if (entry.Id is { } id && session?.IsRunning == true && session.ManagedIds.Contains(id) && !session.DetachWindow(id))
                     { WindowPinMarker.Set(identity, false); notice = session.Message; return; }
                     fixedWindows.Add(identity); notice = "已固定为便签，保留当前位置与层级。";
+                    RhineAudioEngine.Play(RhineAudioCue.Lock);
+                    if (entry.Observation.Bounds is { } pinBounds) TryFlashPhysicalRect(pinBounds, phosphor: true, label: "LOCK // PIN");
                 }
             }
             catch (Exception error) when (Expected(error)) { notice = "便签切换未完成：" + error.Message; }

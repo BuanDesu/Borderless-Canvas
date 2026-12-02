@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using BorderlessFlatWindow.Application.Navigation;
 using BorderlessFlatWindow.Core.Geometry;
+using BorderlessFlatWindow.Presentation.DesignSystem;
 using BorderlessFlatWindow.Windows;
 
 namespace BorderlessFlatWindow.App;
@@ -38,9 +39,9 @@ internal sealed partial class TouchNavigationHost
                 throw new InvalidOperationException($"Touch buttons overflow at width {width}.");
             if (tools.TopMost || tools.FormBorderStyle != FormBorderStyle.None)
                 throw new InvalidOperationException("The passive touch fixture must be borderless and non-topmost.");
-            var roles = DesktopColors.For(Screen.FromRectangle(tools.Bounds).DeviceName);
-            var expectedBackground = SystemInformation.HighContrast ? SystemColors.Window : roles.Panel;
-            var expectedText = SystemInformation.HighContrast ? SystemColors.WindowText : roles.Text;
+            var roles = RhineTheme.Current;
+            var expectedBackground = SystemInformation.HighContrast ? SystemColors.Window : roles.SurfaceElevated;
+            var expectedText = SystemInformation.HighContrast ? SystemColors.WindowText : roles.InkPrimary;
             if (tools.BackColor != expectedBackground || tools.ForeColor != expectedText
                 || buttons.Any(button => button.BackColor != expectedBackground || button.ForeColor != expectedText))
                 throw new InvalidOperationException($"Touch toolbar did not use the current display and accessibility colors at width {width}.");

@@ -1,7 +1,9 @@
+using System.Drawing.Drawing2D;
 using BorderlessFlatWindow.Application.Displays;
 using BorderlessFlatWindow.Application.Management;
 using BorderlessFlatWindow.Core.Canvas;
 using BorderlessFlatWindow.Core.Geometry;
+using BorderlessFlatWindow.Presentation.DesignSystem;
 
 namespace BorderlessFlatWindow.App;
 
@@ -16,10 +18,10 @@ internal sealed partial class WindowLayoutDialog : Form
     protected override bool ShowWithoutActivation => showWithoutActivation;
     private readonly ComboBox monitors = new() { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "目标屏幕" };
     private readonly TableLayoutPanel slots = new() { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2 };
-    private readonly ChromeButton apply = new() { Text = "应用布局", AutoSize = true };
-    private readonly WrapLabel status = new() { Dock = DockStyle.Top, Height = 44 };
+    private readonly RhineWinButton apply = new() { Text = "应用布局", AutoSize = true };
+    private readonly RhineWrapLabel status = new() { Dock = DockStyle.Top, Height = 44 };
     private readonly LayoutPreview preview = new() { Dock = DockStyle.Fill };
-    private readonly Dictionary<WindowLayoutTemplate, ChromeButton> templates = [];
+    private readonly Dictionary<WindowLayoutTemplate, RhineWinButton> templates = [];
     private readonly List<ComboBox> fields = [];
     private WindowLayoutTemplate template;
     private bool updating;
@@ -42,7 +44,9 @@ internal sealed partial class WindowLayoutDialog : Form
         ShowInTaskbar = false; AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new(96, 96);
         StartPosition = FormStartPosition.Manual;
         ClientSize = new(470, 476);
-        Font = new Font("Segoe UI", 9);
+        Font = RhineGdiPrimitives.CreatePrimaryFont(9.5f);
+        DoubleBuffered = true;
+        Paint += (_, e) => RhineWinForms.PaintBlueprintBackdrop(e.Graphics, ClientRectangle);
         for (var index = 0; index < display.Monitors.Count; index++)
         {
             var monitor = display.Monitors[index];
@@ -68,7 +72,7 @@ internal sealed partial class WindowLayoutDialog : Form
         })
         {
             options.ColumnStyles.Add(new(SizeType.Percent, 25));
-            var button = new ChromeButton { Text = label, Dock = DockStyle.Fill, AccessibleName = label };
+            var button = new RhineWinButton { Text = label, Dock = DockStyle.Fill, AccessibleName = label };
             button.Artwork = g => PaintChoice(g, button, kind, null, template == kind);
             button.Click += (_, _) => SelectTemplate(kind);
             options.Controls.Add(button); templates.Add(kind, button);
@@ -78,7 +82,7 @@ internal sealed partial class WindowLayoutDialog : Form
         var previewHost = new Panel { Dock = DockStyle.Fill, Padding = new(0, 5, 0, 0) };
         previewHost.Controls.Add(preview); previewHost.Controls.Add(status); body.Controls.Add(previewHost, 0, 3);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
-        var cancel = new ChromeButton { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
+        var cancel = new RhineWinButton { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
         apply.Click += (_, _) => Confirm();
         actions.Controls.AddRange([apply, cancel]); body.Controls.Add(actions, 0, 4);
         if (groups is not null) actions.Controls.Add(saveGroup);
@@ -151,7 +155,7 @@ internal sealed partial class WindowLayoutDialog : Form
                 for (var index = 0; index < regions.Count; index++)
                 {
                     var slot = index;
-                    var button = new ChromeButton { Text = $"{index + 1}  {SnapNames[index]}", Dock = DockStyle.Fill, Enabled = foreground is not null };
+                    var button = new RhineWinButton { Text = $"{index + 1}  {SnapNames[index]}", Dock = DockStyle.Fill, Enabled = foreground is not null };
                     button.Artwork = g => PaintChoice(g, button, WindowLayoutTemplate.Snap, slot, false);
                     button.Click += (_, _) => Snap(slot);
                     slots.Controls.Add(button, index % 3, index / 3);
@@ -185,8 +189,8 @@ internal sealed partial class WindowLayoutDialog : Form
             apply.Visible = !snap;
             saveGroup.Visible = !snap && groups is not null;
             AcceptButton = snap ? null : apply;
-            ChromeTheme.Apply(this);
-            ChromeTheme.Accent(apply, ChromeTheme.Purple);
+            RhineWinForms.Apply(this);
+            apply.Tone = RhineWinButtonTone.PrimaryAmber;
         }
         finally { slots.ResumeLayout(); updating = false; }
         RefreshPreview();
@@ -259,19 +263,46 @@ internal sealed partial class WindowLayoutDialog : Form
     private static bool Intersects(RectD a, RectD b) => a.Position.X < b.Right && a.Right > b.Position.X
         && a.Position.Y < b.Bottom && a.Bottom > b.Position.Y;
 
-    private static void PaintChoice(Graphics graphics, ChromeButton button, WindowLayoutTemplate kind, int? snapSlot, bool selected)
+    private static void PaintChoice(Graphics graphics, RhineWinButton button, WindowLayoutTemplate kind, int? snapSlot, bool selected)
     {
+        var p = RhineTheme.Current;
         var scale = button.DeviceDpi / 96f;
-        var card = new RectangleF(3, 2, button.Width - 6, button.Height - 7);
+        var card = new RectangleF(2, 2, button.Width - 5, button.Height - 5);
         if (card.Width < 8 || card.Height < 10) return;
-        ChromeTheme.Glass(graphics, card, ChromeTheme.Purple, selected || button.Focused);
+
+        RhineGdiPrimitives.ConfigureCrispText(graphics);
+        graphics.Clear(button.Parent is { BackColor: { A: > 0 } parentBg } ? parentBg : p.CanvasBackdropSolid);
+        Color fill, border;
+        if (!button.Enabled)
+        {
+            fill = p.SurfaceSubtle; border = p.StructureBorder;
+        }
+        else if (selected)
+        {
+            fill = p.IsHighContrast ? p.SignalAmber : p.SignalAmberSurface;
+            border = p.SignalAmberBright;
+        }
+        else if (button.Focused)
+        {
+            fill = p.SurfaceElevated; border = p.SignalAmber;
+        }
+        else
+        {
+            fill = p.SurfaceGlass; border = p.StructureBorderStrong;
+        }
+        RhineGdiPrimitives.DrawChamferedSurface(graphics, card, fill, border, 5f * scale, selected || button.Focused ? 1.5f : 1f,
+            selected && button.Enabled ? p.SignalAmberBright : null);
+
         var captionTop = Math.Max(7f, card.Bottom - button.Font.Height - 2 * scale);
-        var iconHeight = Math.Clamp(captionTop - 4 * scale, 1, 16 * scale);
+        var iconHeight = Math.Clamp(captionTop - 5 * scale, 1, 16 * scale);
         var iconWidth = iconHeight * IconArea.Width / IconArea.Height;
         var icon = new RectangleF((button.Width - iconWidth) / 2, (captionTop - iconHeight) / 2 + 1, iconWidth, iconHeight);
-        using var rim = new Pen(button.Enabled ? ChromeTheme.Purple : ChromeTheme.Muted, Math.Max(1, scale));
-        using var fill = new SolidBrush(Color.FromArgb(70, ChromeTheme.Purple));
+        using var rim = new Pen(button.Enabled ? (selected ? p.SignalAmberBright : p.StructureBorderStrong) : p.InkMuted, Math.Max(1, scale));
+        using var slotFill = new SolidBrush(button.Enabled
+            ? Color.FromArgb(selected ? 148 : 88, selected ? p.SignalAmberBright : p.SignalPhosphor)
+            : Color.FromArgb(44, p.InkMuted));
         graphics.DrawRectangle(rim, icon.X, icon.Y, icon.Width, icon.Height);
+
         var regions = snapSlot is null && kind == WindowLayoutTemplate.Snap
             ? WindowLayout.Slots(WindowLayoutTemplate.Quadrants, IconArea)
             : WindowLayout.Slots(kind, IconArea);
@@ -282,10 +313,12 @@ internal sealed partial class WindowLayoutDialog : Form
                 icon.Y + icon.Height * slot.Top / IconArea.Height,
                 icon.Width * slot.Width / IconArea.Width, icon.Height * slot.Height / IconArea.Height);
             rect.Inflate(-1 * scale, -1 * scale);
-            graphics.FillRectangle(fill, rect);
+            graphics.FillRectangle(slotFill, rect);
         }
+
         var caption = Rectangle.FromLTRB(2, (int)captionTop, button.Width - 2, (int)card.Bottom);
-        TextRenderer.DrawText(graphics, button.Text, button.Font, caption, button.Enabled ? ChromeTheme.Text : ChromeTheme.Muted,
+        var textColor = !button.Enabled ? p.InkMuted : selected && p.IsHighContrast ? p.OnSignalAmber : p.InkPrimary;
+        TextRenderer.DrawText(graphics, button.Text, button.Font, caption, textColor,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
     }
 
@@ -302,41 +335,64 @@ internal sealed partial class WindowLayoutDialog : Form
         protected override void OnPaint(PaintEventArgs e)
         {
             if (Width < 40 || Height < 35 || frames.Count == 0) return;
-            ChromeTheme.Grid(e.Graphics, ClientRectangle);
-            var projection = OverviewProjection.Fit([region], new(Width, Height), padding: 8);
+            var p = RhineTheme.Current;
+            var g = e.Graphics;
+            RhineGdiPrimitives.ConfigureCrispText(g);
+            RhineWinForms.PaintBlueprintBackdrop(g, ClientRectangle, p);
+
+            var projection = OverviewProjection.Fit([region], new(Width, Height), padding: 10);
             RectangleF Project(RectD bounds)
             {
                 var rect = projection.ToMap(bounds);
                 return new((float)rect.Position.X, (float)rect.Position.Y, (float)rect.Size.Width, (float)rect.Size.Height);
             }
             var area = Project(region);
-            e.Graphics.SetClip(area);
-            using var background = new SolidBrush(ChromeTheme.Panel);
-            using var unselected = new SolidBrush(Color.FromArgb(35, ChromeTheme.Muted));
-            using var arranged = new SolidBrush(Color.FromArgb(62, ChromeTheme.Purple));
-            using var covered = new SolidBrush(Color.FromArgb(108, 172, 93, 58));
-            using var outline = new Pen(ChromeTheme.Muted);
-            using var slotOutline = new Pen(Color.FromArgb(150, ChromeTheme.Purple)) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dash };
-            e.Graphics.FillRectangle(background, area);
+            g.SetClip(area);
+            using var background = new SolidBrush(p.SurfaceElevated);
+            using var unselected = new SolidBrush(Color.FromArgb(44, p.InkMuted));
+            using var unselectedEdge = new Pen(p.StructureBorder, 1f);
+            using var arranged = new SolidBrush(Color.FromArgb(72, p.SignalAmberBright));
+            using var arrangedEdge = new Pen(p.SignalAmber, 1.4f);
+            using var covered = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(200, p.SignalAlert), Color.FromArgb(42, p.SignalAlert));
+            using var coveredEdge = new Pen(p.SignalAlert, 1f);
+            using var outline = new Pen(p.StructureBorderStrong, 1.4f);
+            using var slotOutline = new Pen(Color.FromArgb(185, p.SignalPhosphor), 1.3f) { DashStyle = DashStyle.Dash };
+            using var slotFont = RhineGdiPrimitives.CreateMonoFont(9f, FontStyle.Bold);
+
+            g.FillRectangle(background, area);
             var visible = obstacles.Where(w => Intersects(w.Bounds, region)).Select(w => Project(w.Bounds)).ToArray();
-            foreach (var rect in visible) e.Graphics.FillRectangle(unselected, rect);
+            foreach (var rect in visible)
+            {
+                g.FillRectangle(unselected, rect);
+                g.DrawRectangle(unselectedEdge, rect.X, rect.Y, rect.Width, rect.Height);
+            }
             foreach (var window in targets)
             {
                 var rect = Project(window.Bounds);
-                e.Graphics.FillRectangle(arranged, rect);
+                g.FillRectangle(arranged, rect);
+                g.DrawRectangle(arrangedEdge, rect.X, rect.Y, rect.Width, rect.Height);
                 foreach (var obstacle in visible.Where(rect.IntersectsWith))
-                    e.Graphics.FillRectangle(covered, RectangleF.Intersect(rect, obstacle));
+                {
+                    var overlap = RectangleF.Intersect(rect, obstacle);
+                    g.FillRectangle(covered, overlap);
+                    g.DrawRectangle(coveredEdge, overlap.X, overlap.Y, overlap.Width, overlap.Height);
+                }
             }
             if (!snap)
+            {
                 for (var index = 0; index < frames.Count; index++)
                 {
                     var rect = Project(frames[index]);
-                    e.Graphics.DrawRectangle(slotOutline, rect.X, rect.Y, rect.Width, rect.Height);
-                    if (rect.Width > 20 && rect.Height > 16) TextRenderer.DrawText(e.Graphics, $"{index + 1}", Font, Rectangle.Round(rect), ChromeTheme.Text,
-                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                    g.DrawRectangle(slotOutline, rect.X, rect.Y, rect.Width, rect.Height);
+                    if (rect.Width > 20 && rect.Height > 16)
+                        TextRenderer.DrawText(g, $"{index + 1}", slotFont, Rectangle.Round(rect), p.InkPrimary,
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 }
-            e.Graphics.ResetClip();
-            e.Graphics.DrawRectangle(outline, area.X, area.Y, area.Width, area.Height);
+            }
+            g.ResetClip();
+            g.DrawRectangle(outline, area.X, area.Y, area.Width, area.Height);
+            var bracket = Math.Min(10f, Math.Min(area.Width, area.Height) * 0.16f);
+            if (bracket >= 4f) RhineGdiPrimitives.DrawCornerBrackets(g, area, p.SignalAmberBright, bracket, 1.6f);
         }
     }
 }

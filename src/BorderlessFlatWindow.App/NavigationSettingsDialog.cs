@@ -1,4 +1,5 @@
 using BorderlessFlatWindow.Application.Navigation;
+using BorderlessFlatWindow.Presentation.DesignSystem;
 using BorderlessFlatWindow.Windows;
 
 namespace BorderlessFlatWindow.App;
@@ -19,11 +20,12 @@ internal sealed partial class NavigationSettingsDialog : Form
     private readonly NumericUpDown distance = new() { Name = "WheelDistance", Minimum = 30, Maximum = 600, Increment = 30, Width = 110 };
     private readonly ComboBox operationWheel = new() { Name = "OperationWheelModifiers", DropDownStyle = ComboBoxStyle.DropDownList, Width = 225 };
     private readonly List<(ComboBox Modifier, ComboBox Key)> bindingFields = [];
-    private readonly Label error = new() { AutoSize = false, Height = 70, Dock = DockStyle.Bottom, Padding = new(18, 6, 18, 6), ForeColor = Color.Firebrick, Visible = false };
+    private readonly Label error = new() { AutoSize = false, Height = 70, Dock = DockStyle.Bottom, Padding = new(18, 6, 18, 6), Visible = false };
     private sealed record KeyOption(uint Key, string Label) { public override string ToString() => Label; }
     private static readonly uint[] ModifierOptions = [0, 3, 7, 11, 15];
     private static readonly uint[] OperationWheelOptions = [3, 6, 7, 0];
     private readonly KeyChord legacyLayoutChord;
+
     internal NavigationKeyBindings Bindings
     {
         get
@@ -38,11 +40,13 @@ internal sealed partial class NavigationSettingsDialog : Form
             };
         }
     }
+
     internal NavigationInputOptions Options => new(vertical.Checked, horizontal.Checked, drag.Checked, (int)distance.Value, (double)pointerSpeed.Value);
+
     internal NavigationSettingsDialog(NavigationInputOptions options, NavigationKeyBindings? bindings = null, bool showWithoutActivation = false, Func<NavigationKeyBindings, string?>? tryBindings = null)
     {
         this.showWithoutActivation = showWithoutActivation;
-        Text = "导航与键位设置"; StartPosition = FormStartPosition.CenterParent;
+        Text = "CALIBRATION // 导航与键位标定"; StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
         ClientSize = new(570, 570); bindings ??= NavigationKeyBindings.Default;
         legacyLayoutChord = bindings.Layout;
@@ -51,16 +55,19 @@ internal sealed partial class NavigationSettingsDialog : Form
         pointerSpeed.Value = (decimal)options.PointerSpeed;
         operationWheel.Items.AddRange(OperationWheelOptions.Select(GlobalNavigationInput.DescribeOperationWheel).Cast<object>().ToArray());
         operationWheel.SelectedIndex = Array.IndexOf(OperationWheelOptions, bindings.OperationWheelModifiers);
+
         var content = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new(18), FlowDirection = FlowDirection.TopDown, WrapContents = false };
-        content.Controls.AddRange([vertical, horizontal, drag, new Label { Text = "准星灵敏度", AutoSize = true }, pointerSpeed,
-            new Label { Text = "每格滚轮移动距离（画布单位）", AutoSize = true }, distance,
-            new Label { Text = "受管窗口的操作轮盘", AutoSize = true }, operationWheel,
-            new Label { Text = "按住所选组合，移动后松开执行。若与外部工具的鼠标手势冲突，可在这里更换组合。", AutoSize = true, MaximumSize = new(490, 0) },
-            new Label { Text = "Ctrl＋中键切换准星。Ctrl＋Alt＋左键拖动投放窗口。", AutoSize = true },
-            new Label { Text = "关闭某项后，对应输入直接交给应用。\n设置保存在本机，下次启动保留。", AutoSize = true, Margin = new(0, 12, 0, 0) }]);
+        content.Controls.AddRange([vertical, horizontal, drag, new Label { Text = "准星灵敏度", AutoSize = true, Margin = new(0, 8, 0, 2) }, pointerSpeed,
+            new Label { Text = "每格滚轮移动距离（画布单位）", AutoSize = true, Margin = new(0, 8, 0, 2) }, distance,
+            new Label { Text = "受管窗口的操作轮盘", AutoSize = true, Margin = new(0, 8, 0, 2) }, operationWheel,
+            new Label { Text = "按住所选组合，移动后松开执行。若与外部工具的鼠标手势冲突，可在这里更换组合。", AutoSize = true, MaximumSize = new(490, 0), Margin = new(0, 8, 0, 0) },
+            new Label { Text = "Ctrl＋中键切换准星。Ctrl＋Alt＋左键拖动投放窗口。", AutoSize = true, Margin = new(0, 4, 0, 0) },
+            new Label { Text = "关闭某项后，对应输入直接交给应用；设置保存在本机，下次启动保留。", AutoSize = true, Margin = new(0, 10, 0, 0) }]);
+
         var tabs = new TabControl { Dock = DockStyle.Fill };
         var gestures = new TabPage("手势"); gestures.Controls.Add(content); tabs.TabPages.Add(gestures);
         var keys = new TabPage("快捷键") { AutoScroll = true }; tabs.TabPages.Add(keys);
+
         var rows = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new(14), ColumnCount = 3 };
         rows.ColumnStyles.Add(new(SizeType.Absolute, 100)); rows.ColumnStyles.Add(new(SizeType.Absolute, 205)); rows.ColumnStyles.Add(new(SizeType.Absolute, 160));
         var names = new[] { "空间总览", "准星模式", "触控模式", "切换便签", "返回原点", "上一视角",
@@ -82,8 +89,9 @@ internal sealed partial class NavigationSettingsDialog : Form
         }
         keys.Controls.Add(new Label { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new(520, 0), Padding = new(18, 8, 18, 8), Text = "全局组合使用 Ctrl+Alt（可加 Shift），翻页还可使用 Win 和方向键。\nHome / Backspace 仅在画布导航时生效。Tab 总览与 Esc 退出保留。" });
         keys.Controls.Add(rows);
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, Padding = new(8), FlowDirection = FlowDirection.RightToLeft };
-        var save = new ChromeButton { Text = "保存", AutoSize = true };
+
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 52, Padding = new(8), FlowDirection = FlowDirection.RightToLeft };
+        var save = new RhineWinButton { Text = "保存", Tone = RhineWinButtonTone.PrimaryAmber, Size = new(96, 36) };
         save.Click += (_, _) =>
         {
             try
@@ -94,8 +102,9 @@ internal sealed partial class NavigationSettingsDialog : Form
             }
             catch (ArgumentException failure) { error.Text = failure.Message; error.Visible = true; tabs.SelectedTab = keys; }
         };
-        var cancel = new ChromeButton { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
+        var cancel = new RhineWinButton { Text = "取消", DialogResult = DialogResult.Cancel, Size = new(96, 36) };
         actions.Controls.AddRange([save, cancel]); Controls.Add(tabs); Controls.Add(error); Controls.Add(actions); AcceptButton = save; CancelButton = cancel;
-        ChromeTheme.Apply(this);
+        RhineWinForms.Apply(this);
+        error.ForeColor = RhineTheme.Current.SignalAlert;
     }
 }

@@ -7,11 +7,11 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        BorderlessFlatWindow.Presentation.Audio.RhineAudioEngine.MutedForChecks = true;
         if (args.Length == 0) args = ["--smoke-check"];
         if (args.Contains("--smoke-check", StringComparer.Ordinal))
             System.Windows.Forms.Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         ApplicationConfiguration.Initialize();
-        using var pixelFont = new PixelFont();
         var workspaceCheck = Array.IndexOf(args, "--workspace-check");
         if (workspaceCheck >= 0)
         {
@@ -92,8 +92,7 @@ internal static class Program
         }
         if (smoke)
         {
-            PixelFont.VerifyGlyphs();
-            CanvasPreviewControl.CheckCompactSurfaces();
+            RhineDesignSystemCheck.Run();
             ArrangementDialogCheck.Run();
             var sampleWindows = new BorderlessFlatWindow.Core.Canvas.CanvasWindow[] {
                 new(Guid.NewGuid(), "Synthetic A", new(new(50, 60), new(430, 310))),
@@ -139,81 +138,68 @@ internal static class Program
             form.CheckDesktopLifecycleSmoke();
             form.CheckInputAvailabilitySmoke();
             form.CheckOwnerInputWakeSmoke();
-            using var bitmap = new Bitmap(form.Width, form.Height);
-            form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
             var output = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../artifacts"));
             Directory.CreateDirectory(output);
-            bitmap.Save(Path.Combine(output, "shell-smoke.png"));
+            using (var bitmap = form.RenderSmokeBitmap()) bitmap.Save(Path.Combine(output, "shell-smoke.png"));
             form.PrepareSampleSmoke();
             System.Windows.Forms.Application.DoEvents();
-            form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-            bitmap.Save(Path.Combine(output, "sample-smoke.png"));
+            using (var bitmap = form.RenderSmokeBitmap()) bitmap.Save(Path.Combine(output, "sample-smoke.png"));
             form.PrepareCatalogSmoke();
             System.Windows.Forms.Application.DoEvents();
-            form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-            bitmap.Save(Path.Combine(output, "catalog-smoke.png"));
+            using (var bitmap = form.RenderSmokeBitmap()) bitmap.Save(Path.Combine(output, "catalog-smoke.png"));
             form.PrepareDisplaySmoke();
             System.Windows.Forms.Application.DoEvents();
-            form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-            bitmap.Save(Path.Combine(output, "display-smoke.png"));
+            using (var bitmap = form.RenderSmokeBitmap()) bitmap.Save(Path.Combine(output, "display-smoke.png"));
             form.PrepareLiveSmoke();
             System.Windows.Forms.Application.DoEvents();
-            form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-            bitmap.Save(Path.Combine(output, "live-map-smoke.png"));
+            using (var bitmap = form.RenderSmokeBitmap()) bitmap.Save(Path.Combine(output, "live-map-smoke.png"));
             form.PrepareRecoverySmoke();
             System.Windows.Forms.Application.DoEvents();
-            form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-            bitmap.Save(Path.Combine(output, "recovery-smoke.png"));
+            using (var bitmap = form.RenderSmokeBitmap()) bitmap.Save(Path.Combine(output, "recovery-smoke.png"));
             form.CheckRecoveryErrorSmoke();
             System.Windows.Forms.Application.DoEvents();
-            form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-            bitmap.Save(Path.Combine(output, "recovery-error-smoke.png"));
+            using (var bitmap = form.RenderSmokeBitmap()) bitmap.Save(Path.Combine(output, "recovery-error-smoke.png"));
             form.PrepareBookmarkSmoke();
             System.Windows.Forms.Application.DoEvents();
-            form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-            bitmap.Save(Path.Combine(output, "bookmarks-smoke.png"));
+            using (var bitmap = form.RenderSmokeBitmap()) bitmap.Save(Path.Combine(output, "bookmarks-smoke.png"));
             form.PrepareBookmarkSearchSmoke();
             System.Windows.Forms.Application.DoEvents();
-            form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-            bitmap.Save(Path.Combine(output, "bookmarks-search-smoke.png"));
+            using (var bitmap = form.RenderSmokeBitmap()) bitmap.Save(Path.Combine(output, "bookmarks-search-smoke.png"));
             form.CheckBookmarkCommandsSmoke();
             File.WriteAllText(bookmarkPath!, "{intentionally-malformed-smoke-fixture");
             form.ReloadBookmarksSmoke();
             System.Windows.Forms.Application.DoEvents();
-            form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-            bitmap.Save(Path.Combine(output, "bookmarks-readonly-smoke.png"));
+            using (var bitmap = form.RenderSmokeBitmap()) bitmap.Save(Path.Combine(output, "bookmarks-readonly-smoke.png"));
             form.ResetBookmarksSmoke();
             System.Windows.Forms.Application.DoEvents();
-            form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-            bitmap.Save(Path.Combine(output, "bookmarks-reset-smoke.png"));
+            using (var bitmap = form.RenderSmokeBitmap()) bitmap.Save(Path.Combine(output, "bookmarks-reset-smoke.png"));
             form.PrepareRuntimeChromeSmoke();
             System.Windows.Forms.Application.DoEvents();
-            form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-            bitmap.Save(Path.Combine(output, "runtime-shell-smoke.png"));
+            using (var bitmap = form.RenderSmokeBitmap()) bitmap.Save(Path.Combine(output, "runtime-shell-smoke.png"));
             var regularSize = form.ClientSize;
             form.ClientSize = new(800, 560);
             System.Windows.Forms.Application.DoEvents();
-            using (var compact = new Bitmap(form.Width, form.Height))
-            { form.DrawToBitmap(compact, new Rectangle(Point.Empty, form.Size)); compact.Save(Path.Combine(output, "runtime-compact-smoke.png")); }
+            using (var compact = form.RenderSmokeBitmap()) compact.Save(Path.Combine(output, "runtime-compact-smoke.png"));
             form.ClientSize = regularSize;
             form.CheckTraySmoke();
             form.PreparePopupSmoke();
-            foreach (var page in new (string Name, int Index, int Sub)[] { ("console-home", 0, 0), ("console-windows", 1, 0), ("console-displays", 1, 1), ("console-map", 1, 2), ("console-recovery", 2, 0) })
+            foreach (var page in new (string Name, int Index, int Sub)[] { ("console-home", 0, 0), ("console-windows", 1, 0), ("console-displays", 1, 1), ("console-map", 1, 2), ("console-recovery", 2, 0), ("console-settings", 3, 0) })
             {
                 form.PrepareRuntimePageSmoke(page.Index, page.Sub); System.Windows.Forms.Application.DoEvents();
-                using var portrait = new Bitmap(form.Width, form.Height);
-                form.DrawToBitmap(portrait, new Rectangle(Point.Empty, form.Size)); portrait.Save(Path.Combine(output, page.Name + "-smoke.png"));
+                using var portrait = form.RenderSmokeBitmap();
+                portrait.Save(Path.Combine(output, page.Name + "-smoke.png"));
             }
             form.PrepareRuntimePageSmoke(0);
-            foreach (var warm in new[] { true, false })
+            foreach (var dark in new[] { false, true })
             {
-                ChromeTheme.SetPalette(BorderlessFlatWindow.Core.Appearance.MonetPalette.FromSeed(warm ? 0xffc78267 : 0xff549a95, !warm));
-                ChromeTheme.Apply(form); System.Windows.Forms.Application.DoEvents();
-                using var colored = new Bitmap(form.Width, form.Height);
-                form.DrawToBitmap(colored, new Rectangle(Point.Empty, form.Size)); colored.Save(Path.Combine(output, warm ? "console-warm-smoke.png" : "console-cool-smoke.png"));
+                BorderlessFlatWindow.Presentation.DesignSystem.RhineTheme.SetOverrideForChecks(
+                    dark ? BorderlessFlatWindow.Presentation.DesignSystem.RhinePalette.TerminalDark
+                         : BorderlessFlatWindow.Presentation.DesignSystem.RhinePalette.ClinicalLight);
+                System.Windows.Forms.Application.DoEvents();
+                using var themed = form.RenderSmokeBitmap();
+                themed.Save(Path.Combine(output, dark ? "console-cool-smoke.png" : "console-warm-smoke.png"));
             }
-            ChromeTheme.SetPalette(DesktopColors.At(form.Bounds));
-            ChromeTheme.Apply(form);
+            BorderlessFlatWindow.Presentation.DesignSystem.RhineTheme.SetOverrideForChecks(null);
             TouchNavigationHost.CheckOwnedInput(output);
             using (var hud = new NavigationHud { Opacity = 0 })
             {
@@ -246,24 +232,26 @@ internal static class Program
             { Opacity = 0 })
             {
                 overview.Show();
+                overview.EndSmokeEntrance();
                 System.Windows.Forms.Application.DoEvents();
-                using var overviewBitmap = new Bitmap(overview.Width, overview.Height);
-                overview.DrawToBitmap(overviewBitmap, new Rectangle(Point.Empty, overview.Size));
-                overviewBitmap.Save(Path.Combine(output, "overview-smoke.png"));
+                using (var overviewBitmap = overview.RenderSmokeBitmap())
+                    overviewBitmap.Save(Path.Combine(output, "overview-smoke.png"));
                 overview.SetSmokeEntrance(.45); System.Windows.Forms.Application.DoEvents();
-                overview.DrawToBitmap(overviewBitmap, new Rectangle(Point.Empty, overview.Size)); overviewBitmap.Save(Path.Combine(output, "overview-transition-smoke.png"));
+                using (var transitionBitmap = overview.RenderSmokeBitmap())
+                    transitionBitmap.Save(Path.Combine(output, "overview-transition-smoke.png"));
                 overview.EndSmokeEntrance();
                 overview.SetSmokeQuery("资料");
                 System.Windows.Forms.Application.DoEvents();
-                overview.DrawToBitmap(overviewBitmap, new Rectangle(Point.Empty, overview.Size));
-                overviewBitmap.Save(Path.Combine(output, "overview-search-smoke.png"));
+                using (var searchBitmap = overview.RenderSmokeBitmap())
+                    searchBitmap.Save(Path.Combine(output, "overview-search-smoke.png"));
                 overview.SetSmokeQuery(""); overview.Size = new(800, 560);
                 System.Windows.Forms.Application.DoEvents();
-                using (var compact = new Bitmap(overview.Width, overview.Height))
-                { overview.DrawToBitmap(compact, new Rectangle(Point.Empty, overview.Size)); compact.Save(Path.Combine(output, "overview-compact-smoke.png")); }
-                overview.Font = PixelFont.Create(18); System.Windows.Forms.Application.DoEvents();
-                using (var largeText = new Bitmap(overview.Width, overview.Height))
-                { overview.DrawToBitmap(largeText, new Rectangle(Point.Empty, overview.Size)); largeText.Save(Path.Combine(output, "overview-large-text-smoke.png")); }
+                using (var compact = overview.RenderSmokeBitmap())
+                    compact.Save(Path.Combine(output, "overview-compact-smoke.png"));
+                using var largeFont = new Font("Microsoft YaHei UI", 18);
+                overview.Font = largeFont; System.Windows.Forms.Application.DoEvents();
+                using (var largeText = overview.RenderSmokeBitmap())
+                    largeText.Save(Path.Combine(output, "overview-large-text-smoke.png"));
                 overview.Hide();
             }
             var inspection = new DesktopWindowCatalog().Inspect();
@@ -274,11 +262,11 @@ internal static class Program
                 new(new(240, 0), new(1920, 1080)), new(0, 0, 1200, 800), showWithoutActivation: true))
             {
                 form.PresentOverview(embedded, () => hostReturned = true);
+                embedded.EndSmokeEntrance();
                 System.Windows.Forms.Application.DoEvents();
                 if (!embedded.TopLevel || embedded.Parent is not null) throw new InvalidOperationException("Overview is not an independent top-level surface.");
-                using var hostBitmap = new Bitmap(embedded.Width, embedded.Height);
-                embedded.DrawToBitmap(hostBitmap, new Rectangle(Point.Empty, embedded.Size));
-                hostBitmap.Save(Path.Combine(output, "overview-host-smoke.png"));
+                using (var hostBitmap = embedded.RenderSmokeBitmap())
+                    hostBitmap.Save(Path.Combine(output, "overview-host-smoke.png"));
                 embedded.CancelOverview();
                 System.Windows.Forms.Application.DoEvents();
             }

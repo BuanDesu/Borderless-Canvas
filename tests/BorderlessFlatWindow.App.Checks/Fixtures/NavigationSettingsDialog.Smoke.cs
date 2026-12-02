@@ -9,7 +9,7 @@ internal sealed partial class NavigationSettingsDialog
     {
         if (!showWithoutActivation) throw new InvalidOperationException("Synthetic settings checks only.");
         var tabs = Controls.OfType<TabControl>().Single(); tabs.SelectedIndex = 1;
-        var save = (ChromeButton)AcceptButton!;
+        var save = (Button)AcceptButton!;
         var original = bindingFields[2].Key.SelectedItem;
         bindingFields[2].Key.SelectedItem = bindingFields[2].Key.Items.Cast<KeyOption>().Single(value => value.Key == Bindings.Crosshair.Key);
         save.PerformClick();

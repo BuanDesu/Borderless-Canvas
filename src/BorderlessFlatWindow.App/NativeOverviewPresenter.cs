@@ -4,9 +4,11 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using BorderlessFlatWindow.Application.Bookmarks;
 using BorderlessFlatWindow.Application.Overview;
+using BorderlessFlatWindow.Application.Preferences;
 using BorderlessFlatWindow.Core.Canvas;
 using BorderlessFlatWindow.Core.Geometry;
 using BorderlessFlatWindow.Presentation;
+using BorderlessFlatWindow.Presentation.Audio;
 using BorderlessFlatWindow.Windows;
 
 namespace BorderlessFlatWindow.App;
@@ -22,8 +24,10 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
     private readonly RectD[] viewports;
     private readonly IReadOnlyList<PointD> canvasOffsets;
     private readonly string[]? displayIdentities;
-    private readonly bool animate, showWithoutActivation;
+    private readonly bool animate, showWithoutActivation, wallpaperPortals;
+    private readonly TransitionEffectKind transitionStyle;
     private readonly bool simple = true;
+    private bool wallpaperLoaded;
     private readonly Func<nint, IOverviewPreviewPort> createPreviewPort;
     private readonly ContextMenuStrip options = new();
     private readonly List<ContextMenuStrip> menus = [];
@@ -81,10 +85,12 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
     internal NativeOverviewPresenter(IEnumerable<CanvasWindow> windows, Camera2D camera, PixelRect bounds, BookmarkLibrary? bookmarks,
         RectD[] viewports, bool animate = true, bool showInTaskbar = false, bool showWithoutActivation = false,
         Func<nint, IOverviewPreviewPort>? fixturePreviewPort = null, string[]? displayIdentities = null, IReadOnlyList<PointD>? canvasOffsets = null,
-        IReadOnlyList<MonetPalette>? palettes = null, int primaryViewport = 0)
+        IReadOnlyList<MonetPalette>? palettes = null, int primaryViewport = 0,
+        TransitionEffectKind transitionStyle = TransitionEffectKind.Scan, bool wallpaperPortals = true)
     {
         if (fixturePreviewPort is not null && !showWithoutActivation) throw new ArgumentException("Preview instrumentation requires a synthetic fixture.", nameof(fixturePreviewPort));
         this.bounds = bounds; this.bookmarks = bookmarks; this.showWithoutActivation = showWithoutActivation;
+        this.wallpaperPortals = wallpaperPortals; this.transitionStyle = transitionStyle;
         this.viewports = viewports;
         this.canvasOffsets = canvasOffsets ?? [];
         if (displayIdentities is not null && (displayIdentities.Length != viewports.Length || viewports.Length == 0))
@@ -94,7 +100,8 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
         this.animate = animate && CompositionSurface.RenderingTier > 0 && SystemParametersInfo(0x1042, 0, out var enabled, 0) && enabled != 0;
         model = new(windows, camera, new(bounds.Width, bounds.Height));
         view = new(model, camera.Position, camera.ViewportSize, viewports.Select(r => new RectD(r.Position - camera.Position, r.Size)).ToArray(),
-            ChromeTheme.Accents, simple: simple, independentViewports: displayIdentities is not null, canvasOffsets: this.canvasOffsets, palettes: palettes, primaryViewport: primaryViewport);
+            null, simple: simple, independentViewports: displayIdentities is not null, canvasOffsets: this.canvasOffsets, palettes: palettes, primaryViewport: primaryViewport,
+            transitionStyle: transitionStyle, wallpaperPortals: wallpaperPortals);
         surface = new(view, bounds, (handle, allowNative) =>
         {
             if (allowNative && !OverviewRuntimeOptions.ForceSolid) backdrop = NativeOverviewBackdrop.TryApply(handle);
@@ -114,7 +121,7 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
         previewOption.CheckedChanged += (_, _) => { previews?.RetryFailed(); previewsDirty = true; RefreshPreviews(); };
         viewportOption.CheckedChanged += (_, _) => view.ShowViewports(viewportOption.Checked);
         viewportOption.Checked = simple;
-        ChromeTheme.StyleMenu(options); RefreshWorkspaces();
+        RhineMenuRenderer.Style(options); RefreshWorkspaces();
     }
     public double PrepareHiddenHost()
     {
@@ -152,6 +159,12 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
     public void PreparePresentation()
     {
         var started = Stopwatch.GetTimestamp(); _ = surface.Handle; metricsDpi = surface.Dpi;
+        if (!showWithoutActivation && wallpaperPortals && !wallpaperLoaded)
+        {
+            wallpaperLoaded = true;
+            using var wp = WallpaperTextureLoader.TryCaptureMonitorThumbnail(bounds);
+            if (wp is not null) view.SetWallpaper(wp, includeBackdrop: false);
+        }
         previews ??= new(createPreviewPort(surface.Handle));
         // Finalize the hidden geometry before acquiring native relations. Layout
         // notifications during this preparation must not synchronize intermediate states.
@@ -170,25 +183,41 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
         view.Seek(0); AnimatePreviews(0); prepareMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
     }
     public void Show(bool activate) => surface.Show(activate && !showWithoutActivation);
+    private double OpenDurationMilliseconds => showWithoutActivation ? 220 : transitionStyle switch
+    {
+        TransitionEffectKind.Iris => 560,
+        TransitionEffectKind.Decode => 640,
+        _ => 220
+    };
+
     private void OnShown()
     {
         shown = true; Shown?.Invoke(this, EventArgs.Empty);
         if (!desiredOpen || disposed) { CloseNow(); return; }
-        if (animate) view.Retarget(true, 220); else { progress = 1; view.Seek(1); AnimatePreviews(1); if (!showWithoutActivation) view.FocusSearch(); }
-        if (!showWithoutActivation && !simple) _ = LoadWallpaper();
+        if (!showWithoutActivation)
+        {
+            RhineAudioEngine.Play(RhineAudioCue.Confirm);
+            view.SetAmbientPortals(wallpaperPortals);
+        }
+        if (animate) view.Retarget(true, OpenDurationMilliseconds); else { progress = 1; view.Seek(1); AnimatePreviews(1); if (!showWithoutActivation) view.FocusSearch(); }
     }
     public void ToggleOverview(long capturedTimestamp = 0)
     {
         if (disposed || modalDepth > 0 || menuDepth > 0 || !canConfirm) return;
         if (capturedTimestamp > 0) { lastToggleRequested = capturedTimestamp; lastToggleFrame = 0; }
         desiredOpen = !desiredOpen;
+        if (!showWithoutActivation)
+        {
+            RhineAudioEngine.Play(desiredOpen ? RhineAudioCue.Confirm : RhineAudioCue.Back);
+            view.SetAmbientPortals(desiredOpen && wallpaperPortals);
+        }
         if (!shown) return;
         reversals++;
-        if (animate) { previousFrame = 0; view.Retarget(desiredOpen, desiredOpen ? 220 : 160); }
+        if (animate) { previousFrame = 0; view.Retarget(desiredOpen, desiredOpen ? OpenDurationMilliseconds : 160); }
         else if (!desiredOpen) CloseNow();
     }
     private void RequestClose() { if (!disposed && desiredOpen) ToggleOverview(); }
-    public void CancelOverview() { desiredOpen = false; CloseNow(); }
+    public void CancelOverview() { desiredOpen = false; view.SetAmbientPortals(false); if (!showWithoutActivation) RhineAudioEngine.Play(RhineAudioCue.Back); CloseNow(); }
     public bool HandleCommand(Keys keys)
     {
         if (disposed || modalDepth > 0 || menuDepth > 0 || !surface.Enabled) return false;
@@ -211,9 +240,10 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
             case Keys.F5: previews?.RetryFailed(); previewsDirty = true; surface.EnsureLayout(); break;
             default: return false;
         }
+        if (!showWithoutActivation) RhineAudioEngine.Play(RhineAudioCue.Tick);
         if (!disposed) view.RefreshWindows(); return true;
     }
-    private void Confirm() { if (!disposed && canConfirm && modalDepth == 0 && model.Confirm() is { } target) { ConfirmedTarget = target; CloseNow(); } }
+    private void Confirm() { if (!disposed && canConfirm && modalDepth == 0 && model.Confirm() is { } target) { if (!showWithoutActivation) RhineAudioEngine.Play(RhineAudioCue.Lock); ConfirmedTarget = target; CloseNow(); } }
     private void RefreshPreviews()
     {
         if (disposed || !prepared || previews is null) return;
@@ -280,11 +310,6 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
         if (desiredOpen && value >= 1) { view.StopMotion(); if (!showWithoutActivation) view.FocusSearch(); }
         else if (!desiredOpen && value <= 0) CloseNow();
     }
-    private async Task LoadWallpaper()
-    {
-        using var wallpaper = await WallpaperPaletteReader.ReadPreviewAsync();
-        if (!disposed && wallpaper is not null) view.SetWallpaper(wallpaper, includeBackdrop: false);
-    }
     private void RefreshWorkspaces()
     {
         view.SetWorkspaces(bookmarks?.Collection.Items.Select(b => new SceneWorkspace(b.Id, b.Name, b.CameraPosition, b.Layout?.Windows.Count)) ?? []);
@@ -305,20 +330,12 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
     private void ManageWorkspaces()
     {
         if (bookmarks is null) return;
-        using var dialog = new Form { Text = "工作区管理", ClientSize = new(820, 580), StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false, Font = SystemFonts.MessageBoxFont, TopMost = true };
-        dialog.Controls.Add(new BookmarkControl(bookmarks, () => SelectedCameraPosition, () => false, _ => "关闭编辑器后选择总览中的工作区。", () => { }) { Dock = DockStyle.Fill });
-        ChromeTheme.Apply(dialog); ShowOwnedDialog(dialog); if (!disposed) RefreshWorkspaces();
+        BorderlessFlatWindow.Presentation.Hosts.RhineModals.ShowBookmarkManager(
+            surface.Handle, bookmarks, () => SelectedCameraPosition, () => false, _ => "关闭编辑器后选择总览中的工作区。");
+        if (!disposed) RefreshWorkspaces();
     }
     private string? AskName(string title, string current)
-    {
-        using var dialog = new Form { Text = title, ClientSize = new(400, 136), FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, Font = SystemFonts.MessageBoxFont, TopMost = true };
-        var input = new TextBox { Text = current, Location = new(16, 16), Width = 368, MaxLength = 80 };
-        var save = new ChromeButton { Text = "保存", DialogResult = DialogResult.OK, Location = new(280, 72), Size = new(104, 40) };
-        var cancel = new ChromeButton { Text = "取消", DialogResult = DialogResult.Cancel, Location = new(168, 72), Size = new(104, 40) };
-        dialog.Controls.AddRange([input, save, cancel]); dialog.AcceptButton = save; dialog.CancelButton = cancel; ChromeTheme.Apply(dialog);
-        dialog.Shown += (_, _) => { input.Focus(); input.SelectAll(); };
-        return ShowOwnedDialog(dialog) == DialogResult.OK && !string.IsNullOrWhiteSpace(input.Text) ? input.Text.Trim() : null;
-    }
+        => BorderlessFlatWindow.Presentation.Hosts.RhineModals.AskName(surface.Handle, title, current);
     internal DialogResult ShowOwnedDialog(Form dialog)
     { if (disposed) return DialogResult.Cancel; modalDepth++; try { return dialog.ShowDialog(new WindowOwner(Handle)); } finally { modalDepth--; } }
     private void WorkspaceMenu(Guid id, Point location)
@@ -334,7 +351,7 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
         menu.Items.Add("重命名", null, (_, _) => { var name = AskName("重命名工作区", entry.Name); if (name is not null && !disposed) { bookmarks!.Rename(id, name); RefreshWorkspaces(); } });
         menu.Items.Add("删除工作区", null, (_, _) => { bookmarks!.Remove(id); if (!disposed) RefreshWorkspaces(); });
         foreach (ToolStripItem item in menu.Items) item.Enabled = bookmarks!.CanWrite;
-        ChromeTheme.StyleMenu(menu); ShowMenu(menu, new(bounds.Left + location.X, bounds.Top + location.Y), false);
+        RhineMenuRenderer.Style(menu); ShowMenu(menu, new(bounds.Left + location.X, bounds.Top + location.Y), false);
     }
     private void ShowMenu(ContextMenuStrip menu, Point location, bool permanent)
     {

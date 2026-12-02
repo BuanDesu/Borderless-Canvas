@@ -241,7 +241,7 @@ internal static class NativeOverviewCheck
             foreach (var scale in new[] { 1d, 1.25, 2 })
             {
                 var model = new SpatialOverviewSession(models, camera, new(1600, 1200));
-                using var view = new SpatialOverviewView(model, camera.Position, camera.ViewportSize, [camera.Bounds], ChromeTheme.Accents, synthetic: true);
+                using var view = new SpatialOverviewView(model, camera.Position, camera.ViewportSize, [camera.Bounds], null, synthetic: true);
                 view.SetWorkspaces([new(null, "原点", PointD.Zero)]); view.SetViewport(1600, 1200, scale);
                 var layout = view.PreviewLayout();
                 if (layout.Count <= models.Length || layout.Any(card => card.Bounds is { } rect
@@ -258,7 +258,7 @@ internal static class NativeOverviewCheck
             owner.SetPreviewSources(Sources()); owner.PreparePresentation(); owner.Show(false);
             using var dialog = new Form { Text = "BFW synthetic owned dialog", ClientSize = new(300, 140), ShowInTaskbar = false, TopMost = true };
             var field = new TextBox { Text = "Synthetic", Location = new(12, 12), Width = 250, TabIndex = 0 };
-            var cancel = new ChromeButton { Text = "Cancel", Location = new(12, 60), TabIndex = 1, DialogResult = DialogResult.Cancel };
+            var cancel = new RhineWinButton { Text = "Cancel", Location = new(12, 60), TabIndex = 1, DialogResult = DialogResult.Cancel };
             dialog.Controls.AddRange([field, cancel]); dialog.CancelButton = cancel;
             using var timer = new System.Windows.Forms.Timer { Interval = 100 };
             var step = 0; var ticks = 0; var routed = false; var disabled = false; var posted = false;

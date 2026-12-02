@@ -8,7 +8,6 @@ internal static class LabProgram
         System.Windows.Forms.Application.SetHighDpiMode(System.Windows.Forms.HighDpiMode.PerMonitorV2);
         System.Windows.Forms.Application.EnableVisualStyles();
         System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
-        using var font = new PixelFont();
         if (args.Length == 0) { Console.Error.WriteLine("Select touchpad, overview, benchmark or overview-soak, with an output path."); return 2; }
         if (args[0] == "touchpad")
         {

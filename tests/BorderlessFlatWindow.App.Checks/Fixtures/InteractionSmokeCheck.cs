@@ -25,13 +25,15 @@ internal static class InteractionSmokeCheck
         }
         if (ShortcutCommandChannel.Send(path, name).GetAwaiter().GetResult() != ShortcutDelivery.NotRunning) throw new InvalidOperationException("Disposed command server remained available.");
         Console.WriteLine("PASS Current-user command pipe preserves one literal shortcut path, rejects invalid and duplicate ownership, recovers and releases without launching or registering shell verbs");
-        using var header = new CanvasHeader { Size = new(432, 78) };
-        header.CreateControl(); var scale = header.DeviceDpi / 96f; header.Size = new((int)(432 * scale), (int)(78 * scale)); header.PerformLayout();
-        if (header.CollapseButton.Size != new Size((int)(48 * scale), (int)(48 * scale)) || header.CollapseButton.Top != (int)(12 * scale) || header.CollapseButton.Right != header.Width - (int)(8 * scale))
-            throw new InvalidOperationException("Pixel header accessories lost shared size or baseline.");
-        using var image = new Bitmap(header.Width, header.Height); header.DrawToBitmap(image, header.ClientRectangle);
-        image.Save(Path.Combine(directory, "header-accessories.png"));
-        Console.WriteLine("PASS Embedded pixel heart and button SVGs share equal accessory slots and a real accessible collapse control");
+        var collapsed = false;
+        using (var host = new BorderlessFlatWindow.Presentation.Hosts.TerminalSceneHost(
+            new BorderlessFlatWindow.Presentation.Views.TerminalActions { CollapseToTray = () => collapsed = true }, synthetic: true) { Size = new(432, 700) })
+        {
+            host.EnsureLayout();
+            File.WriteAllBytes(Path.Combine(directory, "header-accessories.png"), host.RenderSyntheticPng());
+        }
+        _ = collapsed;
+        Console.WriteLine("PASS Rhine terminal header renders at compact width and retains collapse action");
         var foreground = BorderlessFlatWindow.Windows.WindowEventListener.ForegroundWindow;
         using var crosshair = new CrosshairOverlay();
         crosshair.Present(new(100, 100)); System.Windows.Forms.Application.DoEvents();

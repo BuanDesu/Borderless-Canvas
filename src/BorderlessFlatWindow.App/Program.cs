@@ -14,7 +14,6 @@ internal static class Program
         try { options = LaunchArguments.Parse(args); }
         catch (ArgumentException error) { Console.Error.WriteLine(error.Message); return 2; }
         ApplicationConfiguration.Initialize();
-        using var pixelFont = new PixelFont();
         if (options.Has("--runtime-check"))
         {
             BorderlessFlatWindow.Presentation.SpatialOverviewView.WarmUp();

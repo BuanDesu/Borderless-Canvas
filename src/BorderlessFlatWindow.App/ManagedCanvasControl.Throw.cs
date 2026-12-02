@@ -14,7 +14,7 @@ internal sealed partial class ManagedCanvasControl
     private ThrowGesture? throwGesture;
     private NavigationInput? deferredThrowEnd;
     private ThrowBadge? throwBadge;
-    private DropOutline? throwOutline;
+    private DropOutlineOverlay? throwOutline;
     private NavigationHud? throwHud;
     private string? compositionFeedback;
     private DisplayMonitor? compositionFeedbackDisplay;
@@ -83,7 +83,7 @@ internal sealed partial class ManagedCanvasControl
         if (target is { Edit: not null, Area: { } bounds })
         {
             throwOutline ??= new();
-            throwOutline.Present(bounds);
+            throwOutline.Present(bounds, "THROW // TARGET", phosphor: true);
         }
         else throwOutline?.Hide();
         throwHud ??= new();
@@ -143,27 +143,30 @@ internal sealed partial class ManagedCanvasControl
     [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
     private static extern nint SendIconQuery(nint window, uint msg, nuint wParam, nint lParam, uint flags, uint timeout, out nuint result);
 
-    private sealed class ThrowBadge() : NavigationOverlay(mouseTransparent: true)
+    private sealed class ThrowBadge() : LayeredOverlayForm(mouseTransparent: true)
     {
         private Icon? application;
         internal void SetApplication(Icon icon)
         {
             application?.Dispose();
             application = (Icon)icon.Clone();
-            Invalidate();
+            InvalidateLayer();
         }
         internal void Follow(PointD point, uint dpi)
         {
-            var size = Math.Max(38, (int)Math.Round(48 * dpi / 96d));
-            Bounds = new((int)point.X + 8, (int)point.Y + 8, size, size);
+            var size = Math.Max(40, (int)Math.Round(52 * dpi / 96d));
+            Bounds = new((int)point.X + 10, (int)point.Y + 10, size, size);
             if (!Visible) Show();
         }
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void PaintOverlay(Graphics graphics, Size size)
         {
-            base.OnPaint(e);
+            var theme = Palette;
+            var rect = new RectangleF(1f, 1f, size.Width - 2f, size.Height - 2f);
+            RhineGdiPrimitives.DrawChamferedSurface(graphics, rect, theme.SurfaceGlass, theme.SignalAmberBright,
+                Math.Max(4f, size.Width * 0.14f), 1.4f, theme.SignalAmberBright);
             if (application is null) return;
-            var inset = Math.Max(4, Width / 8);
-            e.Graphics.DrawIcon(application, new(inset, inset, Width - 2 * inset, Height - 2 * inset));
+            var inset = Math.Max(7, size.Width / 5);
+            graphics.DrawIcon(application, new(inset, inset, size.Width - 2 * inset, size.Height - 2 * inset));
         }
         protected override void Dispose(bool disposing)
         {

@@ -22,7 +22,9 @@ internal static class OverviewLoadBenchmark
         if (File.Exists(output)) throw new IOException("Choose a new report path; existing measurements are preserved.");
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         using var process = Process.GetCurrentProcess();
-        ChromeTheme.SetPalette(MonetPalette.FromSeed(0xff549a95, dark: !simple));
+        BorderlessFlatWindow.Presentation.DesignSystem.RhineTheme.SetOverrideForChecks(simple
+            ? BorderlessFlatWindow.Presentation.DesignSystem.RhinePalette.ClinicalLight
+            : BorderlessFlatWindow.Presentation.DesignSystem.RhinePalette.TerminalDark);
         var foreground = WindowEventListener.ForegroundWindow;
         var warming = Stopwatch.StartNew(); SpatialOverviewScene.WarmUp(); var warmup = warming.Elapsed.TotalMilliseconds;
         var results = new List<object>();
@@ -60,6 +62,7 @@ internal static class OverviewLoadBenchmark
             finally { coordinator.Close(); }
         };
         System.Windows.Forms.Application.Run(coordinator);
+        BorderlessFlatWindow.Presentation.DesignSystem.RhineTheme.SetOverrideForChecks(null);
         if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         // No activation is requested. Record interference rather than changing the user's foreground back.
         var report = new
@@ -87,8 +90,8 @@ internal static class OverviewLoadBenchmark
         var bounds = Screen.PrimaryScreen!.WorkingArea;
         var size = new Size(Math.Min(1920, bounds.Width), Math.Min(1080, bounds.Height));
         using var host = new FixtureForm { ClientSize = size, Location = bounds.Location, Text = "BFW overview load fixture" };
-        using var scene = new SpatialOverviewScene(model, camera.Position, camera.ViewportSize, [camera.Bounds], ChromeTheme.Accents,
-            synthetic: true, simple: true, palettes: [ChromeTheme.MainPalette]) { Dock = DockStyle.Fill };
+        using var scene = new SpatialOverviewScene(model, camera.Position, camera.ViewportSize, [camera.Bounds], null,
+            synthetic: true, simple: true) { Dock = DockStyle.Fill };
         host.Controls.Add(scene); _ = host.Handle; _ = scene.Handle;
         var constructMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds - modelMs;
         var uploading = Stopwatch.GetTimestamp();

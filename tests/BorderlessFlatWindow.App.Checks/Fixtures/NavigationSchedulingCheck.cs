@@ -5,6 +5,7 @@ using BorderlessFlatWindow.Application.Navigation;
 using BorderlessFlatWindow.Application.Ports;
 using BorderlessFlatWindow.Application.Recovery;
 using BorderlessFlatWindow.Core.Geometry;
+using BorderlessFlatWindow.Presentation.Views;
 using BorderlessFlatWindow.Windows;
 
 namespace BorderlessFlatWindow.App;
@@ -27,30 +28,32 @@ internal sealed partial class MainForm
 
     private void CheckDeferredDiagnostics()
     {
-        tabs.SelectedIndex = 2;
+        terminalHost.SwitchSection(TerminalSection.Diagnostics, DiagnosticsSubView.Windows);
         snapshot = new PreviewWindowCatalog().Current;
         RenderSnapshot();
-        if (windowList.Items.Count != 4) throw new InvalidOperationException("Visible catalog did not render its synthetic snapshot.");
-        var retained = windowList.Items[0];
+        var grid = terminalHost.WindowsGrid;
+        if (grid.RowCount != 4) throw new InvalidOperationException("Visible catalog did not render its synthetic snapshot.");
+        var retained = grid.GetRowTokenAt(0);
         RenderSnapshot();
         snapshot = snapshot with { CapturedAt = snapshot.CapturedAt.AddSeconds(1), Entries = snapshot.Entries.ToArray() };
         RenderSnapshot();
-        if (!ReferenceEquals(retained, windowList.Items[0])) throw new InvalidOperationException("An unchanged catalog rebuilt list items.");
-        windowList.Items[0].Selected = true;
+        if (!ReferenceEquals(retained, grid.GetRowTokenAt(0))) throw new InvalidOperationException("An unchanged catalog rebuilt list items.");
+        var selectedId = grid.RowsSnapshot[0].Tag;
+        grid.SetSelectedIndex(0);
         Hide();
         snapshot = snapshot with { Entries = snapshot.Entries.Take(2).Select(entry => entry with { Observation = entry.Observation with { Title = "Updated synthetic" } }).ToArray() };
         UpdateLiveMap(); RenderSnapshot();
-        if (!liveMapDirty || windowList.Items.Count != 4 || !ReferenceEquals(retained, windowList.Items[0]))
+        if (!liveMapDirty || grid.RowCount != 4 || !ReferenceEquals(retained, grid.GetRowTokenAt(0)))
             throw new InvalidOperationException("Hidden diagnostics performed presentation work.");
         Show(); System.Windows.Forms.Application.DoEvents();
-        if (windowList.Items.Count != 2 || windowList.Items[0].Text != "Updated synthetic" || !windowList.Items[0].Selected)
+        if (grid.RowCount != 2 || grid.RowsSnapshot[0].Cells[0] != "Updated synthetic" || !Equals(grid.SelectedTag, selectedId))
             throw new InvalidOperationException("Restored catalog missed the latest hidden snapshot.");
         WindowState = FormWindowState.Minimized;
         snapshot = snapshot with { Entries = snapshot.Entries.Select(entry => entry with { Observation = entry.Observation with { Title = "Restored synthetic" } }).ToArray() };
         UpdateLiveMap(); RenderSnapshot();
-        if (windowList.Items[0].Text != "Updated synthetic") throw new InvalidOperationException("Minimized catalog rendered eagerly.");
+        if (grid.RowsSnapshot[0].Cells[0] != "Updated synthetic") throw new InvalidOperationException("Minimized catalog rendered eagerly.");
         WindowState = FormWindowState.Normal; System.Windows.Forms.Application.DoEvents();
-        if (windowList.Items[0].Text != "Restored synthetic") throw new InvalidOperationException("Restored window missed minimized diagnostic work.");
+        if (grid.RowsSnapshot[0].Cells[0] != "Restored synthetic") throw new InvalidOperationException("Restored window missed minimized diagnostic work.");
         // An unselected nested diagnostic tab also defers work and catches up on entry.
         PrepareRuntimeChromeSmoke(); PrepareRuntimePageSmoke(1, 0);
         UpdateLiveMap();
@@ -60,9 +63,9 @@ internal sealed partial class MainForm
         PrepareRuntimePageSmoke(0);
         snapshot = snapshot with { Entries = snapshot.Entries.Take(1).ToArray() };
         UpdateLiveMap(); RenderSnapshot();
-        if (liveWorkspace.Windows.Count != 2 || windowList.Items.Count != 2) throw new InvalidOperationException("Unselected diagnostics changed their presentation.");
+        if (liveWorkspace.Windows.Count != 2 || grid.RowCount != 2) throw new InvalidOperationException("Unselected diagnostics changed their presentation.");
         PrepareRuntimePageSmoke(1, 0); System.Windows.Forms.Application.DoEvents();
-        if (windowList.Items.Count != 1) throw new InvalidOperationException("Nested catalog did not catch up.");
+        if (grid.RowCount != 1) throw new InvalidOperationException("Nested catalog did not catch up.");
         PrepareRuntimePageSmoke(1, 2); System.Windows.Forms.Application.DoEvents();
         if (liveWorkspace.Windows.Count != 1) throw new InvalidOperationException("Nested map retained stale windows.");
         Console.WriteLine("PASS Hidden, restored and nested diagnostics defer presentation, retain unchanged rows and catch up with the latest snapshot");
@@ -74,7 +77,7 @@ internal sealed partial class ManagedCanvasControl
     internal void CheckNavigationScheduling()
     {
         if (globalInput is not null || session?.IsRunning == true) throw new InvalidOperationException("Isolated fixture required.");
-        automaticAdmission.Checked = false;
+        SetAutomaticAdmission(false);
         if (!session!.Start([], DateTimeOffset.UtcNow)) throw new InvalidOperationException("Synthetic navigation session did not start: " + session.Message);
         lastSnapshot = new(DateTimeOffset.UtcNow, []);
         RefreshState();

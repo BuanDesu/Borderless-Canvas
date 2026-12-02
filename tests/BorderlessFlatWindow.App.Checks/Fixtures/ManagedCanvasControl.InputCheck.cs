@@ -69,7 +69,7 @@ internal sealed partial class ManagedCanvasControl
         if (GlobalInputBlocked) throw new InvalidOperationException("Completing a boundary did not restore input eligibility.");
         Console.WriteLine("PASS Global input eligibility survives pumped catalog reads while explicit editing, panel, recovery and system boundaries gate and restore it");
     }
-    internal bool RecoveryActionForCheck => recoveryAttention && start.Text == "恢复" && start.AccessibleName == "恢复窗口" && !CanCaptureGlobalInput;
+    internal bool RecoveryActionForCheck => recoveryAttention && PrimaryActionText == "恢复" && PrimaryActionAccessibleName == "恢复窗口" && !CanCaptureGlobalInput;
     internal void CheckTouchNavigationBoundaries()
     {
         if (FindForm() is not MainForm { IsTransparentFixture: true } || session?.IsRunning == true || touchNavigation is not null)

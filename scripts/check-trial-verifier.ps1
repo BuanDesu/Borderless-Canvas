@@ -1,4 +1,4 @@
-param([ValidateSet('Debug', 'Release')][string]$Configuration = 'Release')
+﻿param([ValidateSet('Debug', 'Release')][string]$Configuration = 'Release')
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
 $checkRoot = Join-Path $taskRoot ".local/verifier-checks/$([Guid]::NewGuid().ToString('N'))"
@@ -9,7 +9,7 @@ foreach ($project in @('src/BorderlessFlatWindow.App', 'src/BorderlessFlatWindow
     foreach ($file in (Get-ChildItem -LiteralPath $build -File | Where-Object { $_.Extension -in @('.dll', '.exe') -or $_.Name -match '\.(deps|runtimeconfig)\.json$' })) { Copy-Item -LiteralPath $file.FullName -Destination $baseline -Force }
 }
 foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'trial') -File)) { Copy-Item -LiteralPath $file.FullName -Destination $baseline }
-foreach ($name in @('deployment.md', 'compatibility.md', 'workspace-layouts.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'Assets/Licenses/FusionPixel/OFL.txt', 'licenses/dotnet-distribution/LICENSE.txt', 'licenses/dotnet-distribution/ThirdPartyNotices.txt', 'licenses/dotnet-distribution/MIT-LICENSE.TXT')) {
+foreach ($name in @('deployment.md', 'compatibility.md', 'workspace-layouts.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'licenses/dotnet-distribution/LICENSE.txt', 'licenses/dotnet-distribution/ThirdPartyNotices.txt', 'licenses/dotnet-distribution/MIT-LICENSE.TXT')) {
     $path = Join-Path $baseline $name; New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
     [IO.File]::WriteAllText($path, 'Synthetic notice for verifier fixture, not a distributable package.')
 }

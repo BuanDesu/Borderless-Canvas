@@ -1,10 +1,11 @@
-using BorderlessFlatWindow.Core.Appearance;
 using System.Diagnostics;
 using BorderlessFlatWindow.Application.Bookmarks;
 using BorderlessFlatWindow.Application.Overview;
+using BorderlessFlatWindow.Core.Appearance;
 using BorderlessFlatWindow.Core.Canvas;
 using BorderlessFlatWindow.Core.Geometry;
 using BorderlessFlatWindow.Presentation;
+using BorderlessFlatWindow.Presentation.DesignSystem;
 using BorderlessFlatWindow.Windows;
 
 namespace BorderlessFlatWindow.App;
@@ -28,13 +29,15 @@ internal sealed partial class SpatialOverviewForm
                 - (selected < sceneCanvasOffsets.Count ? sceneCanvasOffsets[selected] : PointD.Zero);
         }
     }
-    private void ConfigureScene(BookmarkLibrary? bookmarks, Camera2D camera, RectD[] viewports, IReadOnlyList<PointD>? canvasOffsets, IReadOnlyList<MonetPalette>? palettes, int primaryViewport)
+    private void ConfigureScene(BookmarkLibrary? bookmarks, Camera2D camera, RectD[] viewports, IReadOnlyList<PointD>? canvasOffsets, IReadOnlyList<MonetPalette>? palettes, int primaryViewport,
+        BorderlessFlatWindow.Application.Preferences.TransitionEffectKind transitionStyle, bool wallpaperPortals)
     {
         sceneBookmarks = bookmarks;
         sceneViewports = viewports;
         sceneCanvasOffsets = canvasOffsets ?? [];
         scene = new(model, camera.Position, camera.ViewportSize, viewports.Select(r => new RectD(r.Position - camera.Position, r.Size)).ToArray(),
-            ChromeTheme.Accents, simple: simple, independentViewports: displayIdentities is not null, canvasOffsets: sceneCanvasOffsets, palettes: palettes, primaryViewport: primaryViewport)
+            null, synthetic: showWithoutActivation, simple: simple, independentViewports: displayIdentities is not null, canvasOffsets: sceneCanvasOffsets, palettes: palettes, primaryViewport: primaryViewport,
+            transitionStyle: transitionStyle, wallpaperPortals: wallpaperPortals)
         { Dock = DockStyle.Fill };
         scene.GeometryChanged += RefreshPreviews;
         scene.ConfirmRequested += ConfirmSelection;
@@ -46,7 +49,7 @@ internal sealed partial class SpatialOverviewForm
         {
             if (bookmarks?.CanWrite != true) return;
             var name = AskSceneName("保存窗口布局", "工作区");
-            if (name is not null) { if (WorkspaceActions is not null) WorkspaceActions.Save(this, name, SceneCameraPosition); else bookmarks.Add(name, SceneCameraPosition); RefreshSceneWorkspaces(); }
+            if (name is not null) { if (workspaceActions is not null) workspaceActions.Save(this, name, SceneCameraPosition); else bookmarks.Add(name, SceneCameraPosition); RefreshSceneWorkspaces(); }
         };
         scene.ManageRequested += ManageSceneWorkspaces;
         scene.OptionsRequested += () => options.Show(this, PointToClient(Cursor.Position));
@@ -64,24 +67,24 @@ internal sealed partial class SpatialOverviewForm
     private void ManageSceneWorkspaces()
     {
         if (sceneBookmarks is null) return;
-        using var dialog = new Form { Text = "工作区管理", ClientSize = new(820, 580), StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false, Font = Font, TopMost = true };
-        var editor = new BookmarkControl(sceneBookmarks, () => SceneCameraPosition, () => false, _ => "关闭编辑器后选择总览中的工作区。", () => { }) { Dock = DockStyle.Fill };
-        dialog.Controls.Add(editor); ChromeTheme.Apply(dialog); dialog.ShowDialog(this); RefreshSceneWorkspaces();
+        BorderlessFlatWindow.Presentation.Hosts.RhineModals.ShowBookmarkManager(
+            Handle, sceneBookmarks, () => SceneCameraPosition, () => false, _ => "关闭编辑器后选择总览中的工作区。");
+        RefreshSceneWorkspaces();
     }
     private void SceneWorkspaceMenu(Guid id, Point position)
     {
         var entry = sceneBookmarks?.Collection.Items.FirstOrDefault(b => b.Id == id); if (entry is null) return;
         var menu = new ContextMenuStrip();
         menu.Items.Add("打开并复原", null, (_, _) => { ConfirmedWorkspaceId = id; DialogResult = DialogResult.OK; Close(); });
-        if (WorkspaceActions is not null)
+        if (workspaceActions is not null)
         {
-            menu.Items.Add("更新布局（当前视区）", null, (_, _) => { WorkspaceActions.Save(this, entry.Name, SceneCameraPosition, id); RefreshSceneWorkspaces(); });
-            menu.Items.Add("查看成员 / 启动项", null, (_, _) => { using var editor = WorkspaceActions.MemberEditor(id); editor.ShowDialog(this); RefreshSceneWorkspaces(); });
+            menu.Items.Add("更新布局（当前视区）", null, (_, _) => { workspaceActions.Save(this, entry.Name, SceneCameraPosition, id); RefreshSceneWorkspaces(); });
+            menu.Items.Add("查看成员 / 启动项", null, (_, _) => { using var editor = workspaceActions.MemberEditor(id); editor.ShowDialog(this); RefreshSceneWorkspaces(); });
         }
         menu.Items.Add("重命名", null, (_, _) => { var name = AskSceneName("重命名工作区", entry.Name); if (name is not null) { sceneBookmarks!.Rename(id, name); RefreshSceneWorkspaces(); } });
         menu.Items.Add("删除工作区", null, (_, _) => { sceneBookmarks!.Remove(id); RefreshSceneWorkspaces(); });
         foreach (ToolStripItem item in menu.Items) item.Enabled = sceneBookmarks!.CanWrite;
-        ChromeTheme.StyleMenu(menu);
+        RhineMenuRenderer.Style(menu);
         menu.Closed += (_, _) =>
         {
             if (IsDisposed || Disposing) { menu.Dispose(); return; }
@@ -90,15 +93,7 @@ internal sealed partial class SpatialOverviewForm
         menu.Show(this, position);
     }
     private string? AskSceneName(string title, string current)
-    {
-        using var dialog = new Form { Text = title, ClientSize = new(400, 136), FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, Font = Font, TopMost = true };
-        var field = new TextBox { Text = current, Location = new(16, 16), Width = 368, MaxLength = 80 };
-        var save = new ChromeButton { Text = "保存", DialogResult = DialogResult.OK, Location = new(280, 72), Size = new(104, 40) };
-        var cancel = new ChromeButton { Text = "取消", DialogResult = DialogResult.Cancel, Location = new(168, 72), Size = new(104, 40) };
-        dialog.Controls.AddRange([field, save, cancel]); dialog.AcceptButton = save; dialog.CancelButton = cancel; ChromeTheme.Apply(dialog);
-        dialog.Shown += (_, _) => { field.Focus(); field.SelectAll(); };
-        return dialog.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(field.Text) ? field.Text.Trim() : null;
-    }
+        => BorderlessFlatWindow.Presentation.Hosts.RhineModals.AskName(Handle, title, current);
     private void CaptureSceneBackdrop()
     {
         var started = Stopwatch.GetTimestamp();
@@ -149,17 +144,6 @@ internal sealed partial class SpatialOverviewForm
         if (!animate) scene.ShowFocusImage(false);
         animationPreviewCount = displayCards.Length; AnimateScenePreviews();
         prepareMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        if (!showWithoutActivation && !simple) _ = LoadSceneWallpaperAsync();
-    }
-    private async Task LoadSceneWallpaperAsync()
-    {
-        using var wallpaper = await WallpaperPaletteReader.ReadPreviewAsync();
-        if (wallpaper is not null && !IsDisposed && !Disposing)
-        {
-            var desktop = Screen.AllScreens.Select(s => s.WorkingArea).Aggregate(Rectangle.Union);
-            var fraction = new RectD(new((Left - desktop.Left) / (double)desktop.Width, (Top - desktop.Top) / (double)desktop.Height), new(Width / (double)desktop.Width, Height / (double)desktop.Height));
-            scene?.SetWallpaper(wallpaper, fraction);
-        }
     }
     private bool BeginSceneExit()
     {
@@ -170,7 +154,7 @@ internal sealed partial class SpatialOverviewForm
             || CompositionSurface.RenderingTier == 0 || !SystemParametersInfo(0x1042, 0, out var enabled, 0) || enabled == 0) return false;
         var returning = compositorFocus && canConfirm && entranceSource is { } source && previewSources.ContainsKey(source.Id);
         if (!entering && returning) returning = RefreshReturnImage();
-        scene!.ShowFocusImage(returning); entering = false; exiting = true; scene.Retarget(false, 160); return true;
+        scene!.ShowFocusImage(returning); scene.SetAmbientPortals(false); entering = false; exiting = true; scene.Retarget(false, 160); return true;
     }
     private void AnimateScenePreviews()
     {

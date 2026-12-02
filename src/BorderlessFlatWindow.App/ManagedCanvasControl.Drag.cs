@@ -8,7 +8,7 @@ internal sealed partial class ManagedCanvasControl
 {
     private readonly Queue<WindowChange> nativeDragEvents = new();
     private readonly System.Windows.Forms.Timer nativeDragTimer = new() { Interval = 16 };
-    private DropOutline? nativeDropOutline;
+    private DropOutlineOverlay? nativeDropOutline;
     private ThrowBadge? nativeDragBadge;
     private NativeWindowIdentity? nativeDragBadgeIdentity;
     private long presentedNativeDragRevision = -1;
@@ -71,7 +71,7 @@ internal sealed partial class ManagedCanvasControl
         if (preview is not { } destination)
         { nativeDropOutline?.Hide(); return; }
         nativeDropOutline ??= new();
-        nativeDropOutline.Present(destination);
+        nativeDropOutline.Present(destination, "DROP // FLOAT");
     }
 
     private bool CompleteMissedNativeDragRelease(BorderlessFlatWindow.Application.Management.ManagedCanvasSession owner)
@@ -98,41 +98,5 @@ internal sealed partial class ManagedCanvasControl
     {
         nativeDragBadge?.Dispose();
         nativeDragBadge = null;
-    }
-
-    private sealed class DropOutline : Form
-    {
-        internal DropOutline()
-        {
-            StartPosition = FormStartPosition.Manual;
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
-            TopMost = true;
-            BackColor = TransparencyKey = Color.Magenta;
-            DoubleBuffered = true;
-        }
-        protected override bool ShowWithoutActivation => true;
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                var parameters = base.CreateParams;
-                parameters.ExStyle |= 0x080800A0; // NOACTIVATE | LAYERED | TOOLWINDOW | TRANSPARENT
-                return parameters;
-            }
-        }
-        internal void Present(PixelRect target)
-        {
-            var rectangle = new Rectangle(target.Left, target.Top, target.Width, target.Height);
-            if (Bounds != rectangle) Bounds = rectangle;
-            if (!Visible) Show();
-        }
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            using var pen = new Pen(SystemInformation.HighContrast ? SystemColors.Highlight : ChromeTheme.Purple, 4);
-            if (ClientSize.Width > 5 && ClientSize.Height > 5)
-                e.Graphics.DrawRectangle(pen, 2, 2, ClientSize.Width - 5, ClientSize.Height - 5);
-        }
     }
 }

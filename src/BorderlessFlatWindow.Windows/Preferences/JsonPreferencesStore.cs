@@ -55,11 +55,12 @@ public sealed class JsonPreferencesStore : IPreferencesStore
             var names = document.RootElement.EnumerateObject().Select(p => p.Name).ToArray();
             if (names.Distinct(StringComparer.Ordinal).Count() != names.Length) throw new InvalidDataException("设置包含重复字段。");
             var dto = JsonSerializer.Deserialize<Dto>(bytes, Options) ?? throw new InvalidDataException("设置为空。");
-            if (dto.Version is not (1 or 2 or 3 or 4 or 5 or 6) || dto.Version >= 2 && (dto.PointerSpeed is null || dto.ShortcutMenu is null)
+            if (dto.Version is not (1 or 2 or 3 or 4 or 5 or 6 or 7) || dto.Version >= 2 && (dto.PointerSpeed is null || dto.ShortcutMenu is null)
                 || dto.Version >= 3 && dto.KeyBindings is null
                 || dto.Version >= 4 && (dto.Theme is null || !document.RootElement.GetProperty("KeyBindings").TryGetProperty("Layout", out _))
                 || dto.Version >= 5 && NewBindingNames.Any(name => !document.RootElement.GetProperty("KeyBindings").TryGetProperty(name, out _))
-                || dto.Version == 6 && !document.RootElement.GetProperty("KeyBindings").TryGetProperty(nameof(NavigationKeyBindings.OperationWheelModifiers), out _)
+                || dto.Version >= 6 && !document.RootElement.GetProperty("KeyBindings").TryGetProperty(nameof(NavigationKeyBindings.OperationWheelModifiers), out _)
+                || dto.Version >= 7 && (dto.Transition is null || dto.ShowPrologue is null || dto.WallpaperPortals is null || dto.SoundEnabled is null || dto.SoundVolume is null)
                 || dto.VerticalWheel is null || dto.HorizontalWheel is null || dto.TwoButtonDrag is null || dto.WheelDistance is null
                 || dto.Shortcut is null || dto.AutomaticAdmission is null || dto.FollowWallpaper is null || dto.AnimateOverview is null)
                 throw new InvalidDataException("设置版本或字段不完整。");
@@ -80,7 +81,15 @@ public sealed class JsonPreferencesStore : IPreferencesStore
                 };
             var value = new UserPreferences(new NavigationInputOptions(dto.VerticalWheel.Value, dto.HorizontalWheel.Value, dto.TwoButtonDrag.Value, dto.WheelDistance.Value, dto.PointerSpeed ?? 1),
                 (ManualNavigationShortcut)dto.Shortcut.Value, dto.AutomaticAdmission.Value, dto.FollowWallpaper.Value, dto.AnimateOverview.Value, dto.ShortcutMenu ?? true)
-                { Bindings = bindings, Theme = dto.Theme == 1 ? AppearanceTheme.System : (AppearanceTheme)(dto.Theme ?? 0) };
+                {
+                    Bindings = bindings,
+                    Theme = dto.Theme == 1 ? AppearanceTheme.System : (AppearanceTheme)(dto.Theme ?? 0),
+                    Transition = (TransitionEffectKind)(dto.Transition ?? (int)TransitionEffectKind.Scan),
+                    ShowPrologue = dto.ShowPrologue ?? true,
+                    WallpaperPortals = dto.WallpaperPortals ?? true,
+                    SoundEnabled = dto.SoundEnabled ?? true,
+                    SoundVolume = dto.SoundVolume ?? 0.7
+                };
             value.Validate(); loadedValid = true; return value;
         }
         catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException)
@@ -97,10 +106,11 @@ public sealed class JsonPreferencesStore : IPreferencesStore
     {
         ObjectDisposedException.ThrowIf(disposed, this); preferences.Validate(); EnsureUnchanged();
         var navigation = preferences.Navigation;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new Dto(6, navigation.VerticalWheel, navigation.HorizontalWheel, navigation.TwoButtonDrag,
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new Dto(7, navigation.VerticalWheel, navigation.HorizontalWheel, navigation.TwoButtonDrag,
             navigation.WheelDistance, (int)preferences.Shortcut, preferences.AutomaticAdmission, preferences.FollowWallpaper, preferences.AnimateOverview,
             // Older v4 readers require this field when rolling back.
-            false, navigation.PointerSpeed, preferences.ShortcutMenu, preferences.Bindings, (int)preferences.Theme), Options);
+            false, navigation.PointerSpeed, preferences.ShortcutMenu, preferences.Bindings, (int)preferences.Theme,
+            (int)preferences.Transition, preferences.ShowPrologue, preferences.WallpaperPortals, preferences.SoundEnabled, preferences.SoundVolume), Options);
         var temporary = FilePath + $".{Guid.NewGuid():N}.tmp";
         try
         {
@@ -120,5 +130,6 @@ public sealed class JsonPreferencesStore : IPreferencesStore
             ? currentDefault : configured;
     private sealed record Dto(int? Version, bool? VerticalWheel, bool? HorizontalWheel, bool? TwoButtonDrag, int? WheelDistance,
         int? Shortcut, bool? AutomaticAdmission, bool? FollowWallpaper, bool? AnimateOverview, bool? EdgePan = null, double? PointerSpeed = null,
-        bool? ShortcutMenu = null, NavigationKeyBindings? KeyBindings = null, int? Theme = null);
+        bool? ShortcutMenu = null, NavigationKeyBindings? KeyBindings = null, int? Theme = null,
+        int? Transition = null, bool? ShowPrologue = null, bool? WallpaperPortals = null, bool? SoundEnabled = null, double? SoundVolume = null);
 }

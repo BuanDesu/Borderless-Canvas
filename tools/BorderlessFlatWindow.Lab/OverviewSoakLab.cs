@@ -85,7 +85,9 @@ internal static class OverviewSoakLab
 
     private static async Task<Sample> Exercise(Process process, PixelRect area, LoadCase load)
     {
-        ChromeTheme.SetPalette(MonetPalette.FromSeed(0xff549a95, dark: !load.Simple));
+        BorderlessFlatWindow.Presentation.DesignSystem.RhineTheme.SetOverrideForChecks(load.Simple
+            ? BorderlessFlatWindow.Presentation.DesignSystem.RhinePalette.ClinicalLight
+            : BorderlessFlatWindow.Presentation.DesignSystem.RhinePalette.TerminalDark);
         var camera = new Camera2D(PointD.Zero, area.Size);
         var sources = new List<LabWindow>(load.Count);
         try
@@ -109,7 +111,7 @@ internal static class OverviewSoakLab
             var watch = Stopwatch.StartNew();
             OverviewLoadBenchmark.MeasuredPort? port = null;
             using var overview = new NativeOverviewPresenter(models, camera, area, null, [camera.Bounds], showWithoutActivation: true,
-                fixturePreviewPort: hwnd => port = new(new DwmOverviewPreviewPort(hwnd)), palettes: [ChromeTheme.MainPalette]);
+                fixturePreviewPort: hwnd => port = new(new DwmOverviewPreviewPort(hwnd)));
             overview.SetFixturePreviews(load.Previews);
             overview.SetPreviewSources(previews);
             overview.PrepareHiddenHost();
@@ -136,7 +138,7 @@ internal static class OverviewSoakLab
                 throw new InvalidOperationException("A closed overview retained thumbnail resources.");
             return new(openMs, watch.Elapsed.TotalMilliseconds, frames, live, port.Created, port.Released, port.Peak, overview.AnimationsEnabled);
         }
-        finally { foreach (var source in sources) source.Dispose(); }
+        finally { BorderlessFlatWindow.Presentation.DesignSystem.RhineTheme.SetOverrideForChecks(null); foreach (var source in sources) source.Dispose(); }
     }
 
     private static async Task WaitFor(Func<bool> condition, string message)

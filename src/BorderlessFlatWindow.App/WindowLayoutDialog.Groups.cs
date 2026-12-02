@@ -11,7 +11,7 @@ internal sealed partial class WindowLayoutDialog
     private WindowGroup? activeGroup;
     private IReadOnlyList<WindowGroupSlot>? matchedSlots;
     private readonly ComboBox groupPicker = new() { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "已保存窗口组" };
-    private readonly ChromeButton saveGroup = new() { Text = "保存窗口组…", AutoSize = true };
+    private readonly RhineWinButton saveGroup = new() { Text = "保存窗口组…", AutoSize = true };
     private sealed record GroupChoice(WindowGroup? Group, string Label) { public override string ToString() => Label; }
 
     private Control BuildGroupSelectors()
@@ -81,13 +81,13 @@ internal sealed partial class WindowLayoutDialog
             ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent
         };
         var name = new TextBox { Dock = DockStyle.Top, PlaceholderText = "窗口组名称", AccessibleName = "窗口组名称", MaxLength = 80 };
-        var save = new ChromeButton { Text = "保存", DialogResult = DialogResult.OK, AutoSize = true, Enabled = false };
-        var cancel = new ChromeButton { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
+        var save = new RhineWinButton { Text = "保存", DialogResult = DialogResult.OK, AutoSize = true, Enabled = false, Tone = RhineWinButtonTone.PrimaryAmber };
+        var cancel = new RhineWinButton { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
         var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };
         actions.Controls.AddRange([save, cancel]); editor.Controls.Add(actions); editor.Controls.Add(name);
         editor.Padding = new(12); editor.AcceptButton = save; editor.CancelButton = cancel;
         name.TextChanged += (_, _) => save.Enabled = !string.IsNullOrWhiteSpace(name.Text);
-        ChromeTheme.Apply(editor);
+        RhineWinForms.Apply(editor);
         if (editor.ShowDialog(this) == DialogResult.OK) SaveGroup(name.Text, saved);
     }
 

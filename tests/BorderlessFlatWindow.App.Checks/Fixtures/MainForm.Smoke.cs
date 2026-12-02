@@ -1,38 +1,44 @@
-using System.ComponentModel;
-using BorderlessFlatWindow.Application;
-using BorderlessFlatWindow.Application.Discovery;
-using BorderlessFlatWindow.Application.Ports;
-using BorderlessFlatWindow.Core.Canvas;
-using BorderlessFlatWindow.Core.Geometry;
-using BorderlessFlatWindow.Windows;
+using System.Drawing.Imaging;
 using BorderlessFlatWindow.Application.Bookmarks;
-using BorderlessFlatWindow.Windows.Bookmarks;
-using BorderlessFlatWindow.Application.Preferences;
-using BorderlessFlatWindow.Windows.Preferences;
+using BorderlessFlatWindow.Presentation.Views;
 
 namespace BorderlessFlatWindow.App;
 
 internal sealed partial class MainForm
 {
-    internal void PrepareSampleSmoke() => tabs.SelectedIndex = 1;
+    internal Bitmap RenderSmokeBitmap()
+    {
+        if (!showWithoutActivation) throw new InvalidOperationException("Synthetic rendering only.");
+        terminalHost.EnsureLayout();
+        using var ms = new MemoryStream(terminalHost.RenderSyntheticPng());
+        using var decoded = new Bitmap(ms);
+        var copy = new Bitmap(decoded.Width, decoded.Height, PixelFormat.Format32bppPArgb);
+        using var g = Graphics.FromImage(copy);
+        g.DrawImageUnscaled(decoded, 0, 0);
+        return copy;
+    }
+
+    internal void PrepareSampleSmoke() => terminalHost.SwitchSection(TerminalSection.Home);
+
     internal void PrepareRuntimeChromeSmoke()
     {
         if (!showWithoutActivation) throw new InvalidOperationException("Verification entry only.");
-        var pages = tabs.TabPages.Cast<TabPage>().ToArray();
-        tabs.TabPages.Clear();
-        var diagnostics = new TabPage("设备诊断");
-        var children = new ChromeTabs { Dock = DockStyle.Fill };
-        pages[2].Text = "窗口候选"; pages[3].Text = "显示器与坐标"; pages[4].Text = "真实空间地图";
-        children.TabPages.AddRange([pages[2], pages[3], pages[4]]); diagnostics.Controls.Add(children);
-        tabs.TabPages.AddRange([pages[0], diagnostics, pages[5]]); pages[5].Text = "恢复中心";
-        verificationPages.AddRange([pages[1], pages[6]]); ChromeTheme.Apply(diagnostics);
-        if (tabs.TabCount != 3 || children.TabCount != 3) throw new InvalidOperationException("Runtime page hierarchy is invalid.");
+        terminalHost.SwitchSection(TerminalSection.Diagnostics, DiagnosticsSubView.Windows);
     }
+
     internal void PrepareRuntimePageSmoke(int index, int diagnostic = 0)
     {
-        tabs.SelectedIndex = index;
-        if (index == 1) tabs.TabPages[1].Controls.OfType<TabControl>().Single().SelectedIndex = diagnostic;
+        var section = index switch
+        {
+            0 => TerminalSection.Home,
+            1 => TerminalSection.Diagnostics,
+            2 => TerminalSection.Recovery,
+            _ => TerminalSection.Settings
+        };
+        var sub = (DiagnosticsSubView)Math.Clamp(diagnostic, 0, 3);
+        terminalHost.SwitchSection(section, sub);
     }
+
     internal void CheckTraySmoke()
     {
         InitializeTray();
@@ -51,7 +57,7 @@ internal sealed partial class MainForm
         if (trayPause!.Enabled || trayOverview!.Enabled || !traySettings!.Enabled || tray!.Text.Length > 63)
             throw new InvalidOperationException("Idle tray command state is invalid.");
         trayRecovery!.PerformClick(); System.Windows.Forms.Application.DoEvents();
-        if (!ReferenceEquals(tabs.SelectedTab, recovery.Parent)) throw new InvalidOperationException("Tray recovery action did not select the recovery page.");
+        if (terminalHost.CurrentSection != TerminalSection.Recovery) throw new InvalidOperationException("Tray recovery action did not select the recovery page.");
         CheckTrayCommands();
         tray!.Visible = false; tray.Dispose(); tray = null; trayMenu!.Dispose(); trayMenu = null;
         lastTrayPresentation = null;
@@ -59,22 +65,24 @@ internal sealed partial class MainForm
 
     internal void PrepareCatalogSmoke()
     {
-        tabs.SelectedIndex = 2;
-        showExcluded.Checked = true;
+        terminalHost.SwitchSection(TerminalSection.Diagnostics, DiagnosticsSubView.Windows);
+        showExcludedWindows = true;
         RefreshCatalog();
+        SyncTerminalState();
     }
 
     internal void PrepareDisplaySmoke()
     {
-        tabs.SelectedIndex = 3;
+        terminalHost.SwitchSection(TerminalSection.Diagnostics, DiagnosticsSubView.Displays);
         displays.RefreshDisplays();
+        SyncTerminalState();
     }
 
     internal void PrepareLiveSmoke()
     {
-        tabs.SelectedIndex = 4;
+        terminalHost.SwitchSection(TerminalSection.Diagnostics, DiagnosticsSubView.LiveMap);
         RefreshCatalog();
-        livePreview.FitToContent();
+        terminalHost.LiveRadar.FitToContent();
     }
 
     internal (int WindowCount, bool Watching) GetTrackingDiagnostics() =>
@@ -82,19 +90,61 @@ internal sealed partial class MainForm
 
     internal void PrepareRecoverySmoke()
     {
-        tabs.SelectedIndex = 5;
+        terminalHost.SwitchSection(TerminalSection.Recovery);
         recovery.RefreshJournal();
+        SyncTerminalState();
     }
-    internal void CheckRecoveryErrorSmoke() { tabs.SelectedIndex = 5; recovery.CheckCorruptJournalSmoke(); }
+
+    internal void CheckRecoveryErrorSmoke()
+    {
+        terminalHost.SwitchSection(TerminalSection.Recovery);
+        recovery.CheckCorruptJournalSmoke();
+        SyncTerminalState();
+    }
+
     internal void PrepareBookmarkSmoke()
     {
-        bookmarks.Add("工作区", new(0, 0)); bookmarks.Add("工作区", new(-4800, 2700));
-        bookmarks.Add("资料", new(9600, -3600)); bookmarkControl.RefreshSmoke(); tabs.SelectedIndex = 6;
+        bookmarks.Add("工作区", new(0, 0));
+        bookmarks.Add("工作区", new(-4800, 2700));
+        bookmarks.Add("资料", new(9600, -3600));
+        terminalHost.SwitchSection(TerminalSection.Diagnostics, DiagnosticsSubView.Bookmarks);
+        SyncTerminalState();
     }
-    internal void PrepareBookmarkSearchSmoke() => bookmarkControl.SetSmokeQuery("资料");
-    internal void CheckBookmarkCommandsSmoke() => bookmarkControl.CheckSmokeCommands();
-    internal void ReloadBookmarksSmoke() { bookmarks.Reload(); bookmarkControl.RefreshSmoke(); }
-    internal void ResetBookmarksSmoke()
-    { if (!bookmarks.BackupAndReset()) throw new InvalidOperationException(bookmarks.Message); bookmarkControl.RefreshSmoke(); }
 
+    internal void PrepareBookmarkSearchSmoke()
+    {
+        terminalHost.View.BookmarkSearchInput = "资料";
+        System.Windows.Forms.Application.DoEvents();
+    }
+
+    internal void CheckBookmarkCommandsSmoke()
+    {
+        terminalHost.View.ClearBookmarkSearch();
+        var added = bookmarks.Add("组件测试标签", management.BookmarkPosition)
+            ?? throw new InvalidOperationException("Bookmark creation command failed.");
+        bookmarks.Rename(added.Id, "组件重命名");
+        if (bookmarks.Collection.Items.Single(item => item.Id == added.Id).Name != "组件重命名")
+            throw new InvalidOperationException("Label rename command failed.");
+        bookmarks.Remove(added.Id);
+        if (bookmarks.Collection.Items.Any(item => item.Id == added.Id))
+            throw new InvalidOperationException("Label deletion command failed.");
+        SyncTerminalState();
+        var first = bookmarks.Collection.Items.FirstOrDefault();
+        if (first is not null)
+        {
+            terminalHost.View.BookmarkNameInput = "先前输入";
+            terminalHost.View.BookmarkSearchInput = first.Name;
+            SyncTerminalState(first.Id);
+            if (terminalHost.View.BookmarkNameInput != first.Name)
+                throw new InvalidOperationException("Label query selection left a stale name field.");
+        }
+    }
+
+    internal void ReloadBookmarksSmoke() { bookmarks.Reload(); SyncTerminalState(); }
+
+    internal void ResetBookmarksSmoke()
+    {
+        if (!bookmarks.BackupAndReset()) throw new InvalidOperationException(bookmarks.Message);
+        SyncTerminalState();
+    }
 }

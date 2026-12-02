@@ -120,7 +120,7 @@ internal sealed partial class ManagedCanvasControl
             StartPosition = FormStartPosition.Manual;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
-            BackColor = ChromeTheme.Panel;
+            BackColor = BorderlessFlatWindow.Presentation.DesignSystem.RhineTheme.Current.SurfaceElevated;
         }
 
         protected override bool ShowWithoutActivation => true;
