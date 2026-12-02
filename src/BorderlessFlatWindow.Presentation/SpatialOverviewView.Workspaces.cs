@@ -12,6 +12,7 @@ using BorderlessFlatWindow.Core.Geometry;
 using Color = System.Windows.Media.Color;
 using Point = System.Windows.Point;
 using Image = System.Windows.Controls.Image;
+using SystemColors = System.Windows.SystemColors;
 
 namespace BorderlessFlatWindow.Presentation;
 
@@ -20,16 +21,21 @@ public sealed partial class SpatialOverviewView
     public void SetWorkspaces(IEnumerable<SceneWorkspace> workspaces)
     {
         cards.Children.Clear(); workspaceScreens.Clear(); sliceIds.Clear();
+        var highContrast = SystemParameters.HighContrast;
         foreach (var workspace in workspaces)
         {
             var column = new StackPanel { Width = 144, Margin = new(12, 2, 12, 4) };
-            var selected = workspace.Position == camera;
+            var selected = workspace.Position == SelectedView.Position;
             var casing = Glass(13, selected ? Color.FromArgb(220, 218, 236, 255) : Color.FromArgb(200, 240, 222, 253));
-            casing.BorderBrush = new SolidColorBrush(selected ? accents[1] : Color.FromArgb(210, 255, 255, 255)); casing.BorderThickness = new(selected ? 2 : 1); casing.Padding = new(9, 8, 9, 10);
-            var screen = new Border { Width = 122, Height = 70, CornerRadius = new(5), Background = new SolidColorBrush(Color.FromRgb(40, 38, 65)), ClipToBounds = true };
+            casing.BorderBrush = highContrast ? selected ? SystemColors.HighlightBrush : SystemColors.WindowTextBrush
+                : new SolidColorBrush(selected ? accents[simple ? 0 : 1] : simple ? simpleBorder : Color.FromArgb(210, 255, 255, 255));
+            casing.BorderThickness = new(selected ? 2 : 1); casing.Padding = simple ? new(5, 3, 5, 4) : new(9, 8, 9, 10);
+            var screen = new Border { Width = 122, Height = 70, CornerRadius = new(5),
+                Background = highContrast ? SystemColors.WindowBrush : new SolidColorBrush(simple ? simpleBackground : Color.FromRgb(40, 38, 65)), ClipToBounds = true };
             var image = new Image { Source = wallpaper, Stretch = Stretch.Uniform }; screen.Child = image; casing.Child = screen;
             var stand = new Border { Width = 58, Height = 5, CornerRadius = new(3), Background = Gradient(Color.FromRgb(229, 214, 255), accents[0]), Margin = new(0, 3, 0, 2) };
-            column.Children.Add(casing); column.Children.Add(stand);
+            column.Children.Add(casing);
+            if (!simple) column.Children.Add(stand);
             column.Children.Add(new TextBlock { Text = workspace.Name, TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 13, Foreground = summary.Foreground, Margin = new(2, 2, 2, 0), ToolTip = workspace.Name });
             column.Children.Add(new TextBlock { Text = workspace.Members is { } count ? $"{count} 个窗口 · 打开并复原" : "仅位置 · 可更新布局", TextAlignment = TextAlignment.Center, FontSize = 11, Foreground = summary.Foreground });
             column.MouseRightButtonUp += (_, e) =>
@@ -38,11 +44,36 @@ public sealed partial class SpatialOverviewView
                 var p = e.GetPosition(root); WorkspaceMenuRequested?.Invoke(id, new((int)(p.X * scale), (int)(p.Y * scale))); e.Handled = true;
             };
             void Open() { if (workspace.Id is { } id && WorkspaceOpenRequested is not null) WorkspaceOpenRequested.Invoke(id); else WorkspaceRequested?.Invoke(workspace.Position); }
-            var card = new SceneCard(Open) { Child = column };
+            var card = new SceneCard(Open) { Child = column, Focusable = true };
             card.MouseLeftButtonDown += (_, e) => { Open(); e.Handled = true; };
+            var border = casing.BorderBrush;
+            var thickness = casing.BorderThickness;
+            card.GotKeyboardFocus += (_, _) =>
+            {
+                casing.BorderBrush = highContrast ? SystemColors.HighlightBrush : new SolidColorBrush(accents[0]); casing.BorderThickness = new(2);
+                card.BringIntoView();
+            };
+            card.LostKeyboardFocus += (_, _) => { casing.BorderBrush = border; casing.BorderThickness = thickness; };
+            card.KeyDown += (_, e) =>
+            {
+                var key = e.Key == Key.System ? e.SystemKey : e.Key;
+                if (Keyboard.Modifiers == ModifierKeys.None && key is Key.Enter or Key.Space)
+                {
+                    Open();
+                    e.Handled = true;
+                }
+                else if (workspace.Id is { } id && (key == Key.Apps && Keyboard.Modifiers == ModifierKeys.None
+                    || key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift))
+                {
+                    var p = casing.TranslatePoint(new Point(casing.ActualWidth / 2, casing.ActualHeight), root);
+                    WorkspaceMenuRequested?.Invoke(id, new((int)(p.X * scale), (int)(p.Y * scale)));
+                    e.Handled = true;
+                }
+            };
             System.Windows.Automation.AutomationProperties.SetName(card, "工作区 " + workspace.Name);
             workspaceScreens.Add((workspace, screen)); cards.Children.Add(card);
         }
+        scroll.Visibility = simple && workspaceScreens.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         root.UpdateLayout(); LayoutScene();
     }
     public void SetWallpaper(Bitmap bitmap, RectD? backgroundFraction = null, bool includeBackdrop = true)
@@ -82,6 +113,19 @@ public sealed partial class SpatialOverviewView
             var candidate = TryPixels(p.X * scale, p.Y * scale,
                 (p.X + screen.ActualWidth - 6) * scale, (p.Y + screen.ActualHeight - 6) * scale);
             if (candidate is not { } frame || !clip.Contains(frame)) continue;
+            if (independentViewports)
+            {
+                var offset = SelectedViewport < canvasOffsets.Count ? canvasOffsets[SelectedViewport] : PointD.Zero;
+                var savedView = new RectD(workspace.Position + offset, SelectedView.Size);
+                foreach (var window in model.Windows)
+                {
+                    if (ViewportPreview.Project(window.Bounds, savedView, frame, savedView) is not { } slice) continue;
+                    var key = (workspace.Id ?? Guid.Empty, window.Id, SelectedViewport);
+                    if (!sliceIds.TryGetValue(key, out var id)) sliceIds[key] = id = Guid.NewGuid();
+                    result.Add(new(id, window.Id, slice.Destination, null, slice.SourceFraction, workspace.Id ?? Guid.Empty));
+                }
+                continue;
+            }
             foreach (var window in model.Windows)
             for (var monitor = 0; monitor < monitorOffsets.Length; monitor++)
             {

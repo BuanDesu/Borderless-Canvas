@@ -58,8 +58,8 @@ internal static class InteractionCoordinatorChecks
     }
     private static void ArgumentBoundary()
     {
-        var options = LaunchArguments.Parse(["--journal", "fixture & space/recovery.json", "--native-overview"]);
-        Require(options.Value("--journal") == "fixture & space/recovery.json" && options.Has("--native-overview"));
+        var options = LaunchArguments.Parse(["--journal", "fixture & space/recovery.json", "--native-overview", "--trial-mixed-dpi"]);
+        Require(options.Value("--journal") == "fixture & space/recovery.json" && options.Has("--native-overview") && options.Has("--trial-mixed-dpi"));
         string[][] invalid = [["--touchpad-lab"], ["--smoke-check"], ["--scene-check", "file.json"], ["--settings"], ["--settings", "--journal"], ["--runtime-check", "--runtime-check"]];
         foreach (var args in invalid)
         {

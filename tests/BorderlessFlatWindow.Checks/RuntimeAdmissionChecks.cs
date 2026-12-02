@@ -17,7 +17,7 @@ internal static class RuntimeAdmissionChecks
         yield return ("New-window placement rejects invalid geometry and is deterministic across obstacle order", Geometry);
         yield return ("Rectangle spacing accepts an exact gap and rejects a one-pixel intrusion", Gap);
         yield return ("Auto admission excludes the entire pre-existing desktop including unselected windows", Baseline);
-        yield return ("Auto admission waits for new window bounds and titles to settle", Stable);
+        yield return ("Auto admission waits for new bounds while titles can keep changing", Stable);
         yield return ("Auto admission removes hidden or closed pending candidates and never re-adds managed IDs", Retire);
         yield return ("Auto admission still applies owner, desktop, visibility and special-state exclusions", Unsupported);
         yield return ("Identity-table resets cannot make an old native window appear newly opened", IdentityReset);
@@ -105,8 +105,10 @@ internal static class RuntimeAdmissionChecks
     {
         var d = new Desktop(); d.Native[43] = Desktop.Window(43); d.Tick(); Require(d.Tracker.Ready(Now.AddMilliseconds(100)).Count == 0, "Window admitted before settling.");
         d.Native[43] = d.Native[43] with { Bounds = Rect(150, 100, 440, 310), Title = "Settled" }; d.Tick(150);
-        Require(d.Tracker.Ready(Now.AddMilliseconds(300)).Count == 0, "Initialization change did not reset stability."); d.Tick(400);
-        Require(d.Tracker.Ready(Now.AddMilliseconds(400)).Single().Observation.Handle == 43, "Stable window never became ready.");
+        Require(d.Tracker.Ready(Now.AddMilliseconds(300)).Count == 0, "Initialization change did not reset stability.");
+        d.Native[43] = d.Native[43] with { Title = "Page loaded" }; d.Tick(390);
+        Require(d.Tracker.Ready(Now.AddMilliseconds(400)).Single().Observation.Title == "Page loaded",
+            "A title update delayed an otherwise stable window.");
     }
     private static void Retire()
     {

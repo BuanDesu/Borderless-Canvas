@@ -1,47 +1,88 @@
-# Original multi-resolution artwork. Re-run when changing the application/tray mark.
+# Draw the original application and tray marks at their native shell sizes.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-$iconPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'src/BorderlessFlatWindow.App/Assets/Borderless.ico'
-New-Item -ItemType Directory -Path (Split-Path -Parent $iconPath) -Force | Out-Null
-$images = @()
-foreach ($size in @(16, 20, 24, 32, 48, 64, 128, 256)) {
-    $bitmap = [Drawing.Bitmap]::new($size, $size)
+$assetPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'src/BorderlessFlatWindow.App/Assets'
+
+function New-BrandFrame([int]$Size, [switch]$Compact) {
+    $bitmap = [Drawing.Bitmap]::new($Size, $Size)
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
-    $graphics.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $graphics.ScaleTransform($size / 64.0, $size / 64.0)
     $shape = [Drawing.Drawing2D.GraphicsPath]::new()
-    $shape.AddArc(2, 2, 24, 24, 180, 90); $shape.AddArc(38, 2, 24, 24, 270, 90)
-    $shape.AddArc(38, 38, 24, 24, 0, 90); $shape.AddArc(2, 38, 24, 24, 90, 90); $shape.CloseFigure()
-    $gradient = [Drawing.Drawing2D.LinearGradientBrush]::new([Drawing.Rectangle]::new(0, 0, 64, 64), [Drawing.Color]::FromArgb(255, 37, 155), [Drawing.Color]::FromArgb(106, 39, 228), 55.0)
-    $graphics.FillPath($gradient, $shape)
-    $white = [Drawing.SolidBrush]::new([Drawing.Color]::White)
-    $cyan = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(72, 236, 255))
-    $purple = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(78, 21, 151))
-    $graphics.FillRectangle($purple, 11, 13, 43, 34)
-    $graphics.FillRectangle($white, 10, 11, 43, 32)
-    $graphics.FillRectangle($cyan, 15, 16, 33, 22)
-    $graphics.FillRectangle($white, 27, 43, 10, 6)
-    $graphics.FillRectangle($white, 20, 49, 24, 4)
-    $graphics.FillRectangle($white, 19, 20, 5, 5)
-    $graphics.FillRectangle($white, 24, 25, 5, 5)
-    $graphics.FillRectangle($white, 29, 20, 5, 5)
+    $ink = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(23, 54, 53))
+    $ivory = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(246, 245, 228))
+    $mint = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(137, 209, 187))
+    $gold = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(236, 190, 114))
     $buffer = [IO.MemoryStream]::new()
-    $bitmap.Save($buffer, [Drawing.Imaging.ImageFormat]::Png)
-    $images += ,$buffer.ToArray()
-    $buffer.Dispose(); $white.Dispose(); $cyan.Dispose(); $purple.Dispose(); $gradient.Dispose(); $shape.Dispose(); $graphics.Dispose(); $bitmap.Dispose()
-}
-$stream = [IO.File]::Create($iconPath)
-$writer = [IO.BinaryWriter]::new($stream)
-try {
-    $writer.Write([uint16]0); $writer.Write([uint16]1); $writer.Write([uint16]$images.Count)
-    $offset = 6 + 16 * $images.Count
-    $sizes = @(16, 20, 24, 32, 48, 64, 128, 256)
-    for ($i = 0; $i -lt $images.Count; $i++) {
-        $dimension = if ($sizes[$i] -eq 256) { 0 } else { $sizes[$i] }
-        $writer.Write([byte]$dimension); $writer.Write([byte]$dimension); $writer.Write([byte]0); $writer.Write([byte]0)
-        $writer.Write([uint16]1); $writer.Write([uint16]32); $writer.Write([uint32]$images[$i].Length); $writer.Write([uint32]$offset)
-        $offset += $images[$i].Length
+    try {
+        $graphics.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $graphics.ScaleTransform($Size / 64.0, $Size / 64.0)
+        $shape.AddArc(2, 2, 24, 24, 180, 90)
+        $shape.AddArc(38, 2, 24, 24, 270, 90)
+        $shape.AddArc(38, 38, 24, 24, 0, 90)
+        $shape.AddArc(2, 38, 24, 24, 90, 90)
+        $shape.CloseFigure()
+        $graphics.FillPath($ink, $shape)
+        if ($Compact) {
+            # Keep the recognizable large tile and the two stacked tiles on the right.
+            $graphics.FillRectangle($ivory, 7, 17, 29, 30)
+            $graphics.FillRectangle($mint, 40, 17, 17, 16)
+            $graphics.FillRectangle($gold, 40, 37, 17, 10)
+        } else {
+            # A 13×8 rectangle split into squares of side 8, 5, 3, 2, 1 and 1.
+            $gap = 1.5
+            $tiles = @(
+                @{ X = 0; Y = 0; Side = 8; Brush = $ivory }
+                @{ X = 8; Y = 0; Side = 5; Brush = $mint }
+                @{ X = 10; Y = 5; Side = 3; Brush = $gold }
+                @{ X = 8; Y = 6; Side = 2; Brush = $mint }
+                @{ X = 8; Y = 5; Side = 1; Brush = $gold }
+                @{ X = 9; Y = 5; Side = 1; Brush = $ivory }
+            )
+            foreach ($tile in $tiles) {
+                $side = 4 * $tile.Side - $gap
+                $graphics.FillRectangle($tile.Brush, [single](6 + 4 * $tile.X + $gap / 2), [single](16 + 4 * $tile.Y + $gap / 2),
+                    [single]$side, [single]$side)
+            }
+        }
+        $bitmap.Save($buffer, [Drawing.Imaging.ImageFormat]::Png)
+        return ,$buffer.ToArray()
+    } finally {
+        $buffer.Dispose()
+        $gold.Dispose()
+        $mint.Dispose()
+        $ivory.Dispose()
+        $ink.Dispose()
+        $shape.Dispose()
+        $graphics.Dispose()
+        $bitmap.Dispose()
     }
-    foreach ($bytes in $images) { $writer.Write([byte[]]$bytes) }
-} finally { $writer.Dispose(); $stream.Dispose() }
-Write-Output 'Generated original Borderless icon (8 sizes).'
+}
+
+function Write-BrandIcon([string]$FileName, [int[]]$Sizes, [switch]$Compact) {
+    $images = foreach ($size in $Sizes) { New-BrandFrame $size -Compact:($Compact -or $size -lt 32) }
+    $stream = [IO.File]::Create((Join-Path $assetPath $FileName))
+    $writer = [IO.BinaryWriter]::new($stream)
+    try {
+        $writer.Write([uint16]0)
+        $writer.Write([uint16]1)
+        $writer.Write([uint16]$images.Count)
+        $offset = 6 + 16 * $images.Count
+        for ($i = 0; $i -lt $images.Count; $i++) {
+            $dimension = if ($Sizes[$i] -eq 256) { 0 } else { $Sizes[$i] }
+            $writer.Write([byte]$dimension)
+            $writer.Write([byte]$dimension)
+            $writer.Write([byte]0)
+            $writer.Write([byte]0)
+            $writer.Write([uint16]1)
+            $writer.Write([uint16]32)
+            $writer.Write([uint32]$images[$i].Length)
+            $writer.Write([uint32]$offset)
+            $offset += $images[$i].Length
+        }
+        foreach ($bytes in $images) { $writer.Write([byte[]]$bytes) }
+    } finally {
+        $writer.Dispose()
+    }
+}
+
+Write-BrandIcon 'Borderless.ico' @(16, 20, 24, 32, 48, 64, 128, 256)
+Write-BrandIcon 'Tray.ico' @(16, 20, 24, 32, 40, 48, 64) -Compact

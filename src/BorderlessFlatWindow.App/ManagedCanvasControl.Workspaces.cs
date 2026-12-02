@@ -18,6 +18,7 @@ internal sealed partial class ManagedCanvasControl
     private bool workspaceOperation;
     private bool workspaceStarting, workspaceAdvancing;
     private Guid? queuedWorkspace;
+    private string? queuedWorkspaceDisplay;
     private bool WorkspaceRestoring => workspaceRestorer?.Active == true;
     private void InitializeWorkspaceRestore() => workspaceRestoreTimer.Tick += (_, _) => AdvanceWorkspaceRestore();
     private string? WorkspaceExecutable(NativeWindowIdentity identity)
@@ -31,37 +32,43 @@ internal sealed partial class ManagedCanvasControl
         }
         return value;
     }
-    private WorkspaceSnapshot CaptureWorkspace(PointD camera)
+    private WorkspaceSnapshot CaptureWorkspace(PointD camera, string? displayIdentity = null)
     {
         if (session?.IsRunning != true || layout is null || session.IsBusy || session.HasPending || WorkspaceRestoring)
             throw new InvalidOperationException("请先等待窗口移动完成，再保存布局。");
         lastSnapshot = RefreshManagedSnapshot(session);
         session.Observe(lastSnapshot, WindowEventListener.ForegroundWindow, DateTimeOffset.UtcNow);
         if (!session.IsRunning || session.HasPending) throw new InvalidOperationException("窗口状态已变化，请等待核验后重试。");
-        var areas = layout.Monitors.Select(m => new RectD(camera + m.WorkArea.Position - layout.CanvasWorkArea.Position, m.WorkArea.Size)).ToArray();
+        var display = layout.Monitors.FirstOrDefault(m => m.Identity == displayIdentity) ?? session.ActiveDisplay;
+        var canvas = session.Workspace.CanvasIdFor(display);
+        var anchorOffset = camera - session.Workspace.CameraFor(display).Position;
+        var areas = layout.Monitors.Where(m => session.Workspace.CanvasIdFor(m) == canvas).Select(m => session.Workspace.CameraFor(m).Bounds).ToArray();
         var entries = (lastSnapshot ?? catalog.Current).Entries.Where(e => e.Id is not null).ToDictionary(e => e.Id!.Value);
         var members = new List<WorkspaceMember>();
         foreach (var window in session.Workspace.Windows)
         {
-            if (!areas.Any(a => window.Bounds.Right > a.Position.X && window.Bounds.Position.X < a.Right && window.Bounds.Bottom > a.Position.Y && window.Bounds.Position.Y < a.Bottom)
+            if (window.CanvasId != canvas || !areas.Any(a => window.Bounds.Right > a.Position.X && window.Bounds.Position.X < a.Right && window.Bounds.Bottom > a.Position.Y && window.Bounds.Position.Y < a.Bottom)
                 || !entries.TryGetValue(window.Id, out var entry) || !entry.Admission.IsAdmitted || entry.Observation.Identity is not { } identity
                 || fixedWindows.Contains(identity)) continue;
             var executable = WorkspaceExecutable(identity);
             members.Add(new(Guid.NewGuid(), window.Id, window.Title.Length > 512 ? window.Title[..512] : window.Title, executable,
-                entry.Observation.ClassName, window.Bounds, WorkspaceLauncher.Default(executable)));
+                entry.Observation.ClassName, new(window.Bounds.Position + anchorOffset, window.Bounds.Size), WorkspaceLauncher.Default(executable)));
         }
-        var snapshot = new WorkspaceSnapshot(workspaceSession, layout.Primary.EffectiveDpi ?? 96, Array.AsReadOnly(members.ToArray()));
+        var snapshot = new WorkspaceSnapshot(workspaceSession, 96, Array.AsReadOnly(members.ToArray()));
         snapshot.Validate(); return snapshot;
     }
-    private WorkspaceActions WorkspaceCommands() => new(bookmarks, CaptureWorkspace, () => WorkspaceCandidates(catalog.Current),
+    private WorkspaceActions WorkspaceCommands(Func<string?>? selectedDisplay = null) => new(bookmarks, camera => CaptureWorkspace(camera, selectedDisplay?.Invoke()), () => WorkspaceCandidates(catalog.Current),
         (member, window) => workspaceBindings[member] = window);
-    internal void OpenWorkspace(Guid id)
+    internal void OpenWorkspace(Guid id, string? display = null)
     {
         if (IsDisposed || Disposing) return;
-        if (workspaceStarting || workspaceAdvancing || reading || session?.IsBusy == true)
-        { queuedWorkspace = id; workspaceRestoreTimer.Start(); return; }
+        if (WorkspaceRestoring && workspaceRestorer!.WorkspaceId == id
+            && (display is null || StringComparer.OrdinalIgnoreCase.Equals(display, session?.Workspace.ActiveDisplay)))
+        { workspaceProgress?.Present(); return; }
+        if (workspaceStarting || workspaceAdvancing || reading || session is { IsBusy: true } or { HasPending: true })
+        { QueueWorkspace(id, display); return; }
         workspaceStarting = true;
-        try { OpenWorkspaceCore(id); }
+        try { OpenWorkspaceCore(id, display); }
         catch (Exception error) when (Expected(error))
         { CancelWorkspaceRestore(); session?.SuspendNavigation(false); notice = "工作区未能打开；请检查窗口状态、启动项或恢复中心。"; }
         finally
@@ -71,18 +78,25 @@ internal sealed partial class ManagedCanvasControl
             { RefreshState(); if (WorkspaceRestoring || queuedWorkspace is not null) AdvanceWorkspaceRestore(); }
         }
     }
-    private void OpenWorkspaceCore(Guid id)
+    private void QueueWorkspace(Guid id, string? display)
+    {
+        queuedWorkspace = id;
+        queuedWorkspaceDisplay = display ?? session?.Workspace.ActiveDisplay;
+        workspaceRestoreTimer.Start();
+    }
+    private void OpenWorkspaceCore(Guid id, string? display)
     {
         var bookmark = bookmarks.Collection.Items.FirstOrDefault(b => b.Id == id);
         if (bookmark is null || session is null || session.IsBusy || reading || desktopTransitionPending || externalRecoveryRunning || layout is null || recoveryAttention) return;
         if (!session.IsRunning && !session.Start([], DateTimeOffset.UtcNow)) { notice = session.Message; RefreshState(); return; }
-        if (WorkspaceRestoring && workspaceRestorer!.WorkspaceId == id) { workspaceProgress?.Present(); return; }
+        if (display is not null && !session.SelectDisplay(display)) return;
         CancelWorkspaceRestore(); EndNavigationForEditing(); InvalidateOverviewPreparation();
         gestures?.Cancel(); touchInputs.Clear(); touchInputOverflow = false; navigationTimer.Stop(); session.StopCameraTransition();
         globalInput?.SetAvailable(false); inputAvailable = false;
         session.SuspendNavigation(true);
         try { lastSnapshot = catalog.Inspect(); session.Observe(lastSnapshot, WindowEventListener.ForegroundWindow, DateTimeOffset.UtcNow); }
         finally { session.SuspendNavigation(false); }
+        if (session.IsRunning && session.HasPending) { QueueWorkspace(id, display); return; }
         if (!session.IsRunning || !session.NavigateWorkspace(bookmark.CameraPosition, DateTimeOffset.UtcNow, WindowEventListener.ForegroundWindow, animate: false)) return;
         if (bookmark.Layout is null) { notice = "已打开旧版位置工作区；未保存窗口成员。"; RefreshState(); return; }
         if (bookmark.Layout.Windows.Count == 0) { notice = "已打开空布局工作区；没有需要启动或移动的成员。"; RefreshState(); return; }
@@ -108,7 +122,15 @@ internal sealed partial class ManagedCanvasControl
     private void AdvanceWorkspaceRestore()
     {
         if (workspaceStarting || workspaceAdvancing || reading || session?.IsBusy == true) return;
-        if (queuedWorkspace is { } next) { queuedWorkspace = null; OpenWorkspace(next); return; }
+        if (queuedWorkspace is { } next)
+        {
+            if (session?.HasPending == true) return;
+            var display = queuedWorkspaceDisplay;
+            queuedWorkspace = null; queuedWorkspaceDisplay = null;
+            OpenWorkspace(next, display);
+            if (!WorkspaceRestoring && queuedWorkspace is null) workspaceRestoreTimer.Stop();
+            return;
+        }
         if (!WorkspaceRestoring) { workspaceRestoreTimer.Stop(); return; }
         workspaceAdvancing = true;
         try { AdvanceWorkspaceRestoreCore(); }
@@ -137,7 +159,7 @@ internal sealed partial class ManagedCanvasControl
     private void CancelWorkspaceRestore()
     {
         var cancelled = WorkspaceRestoring;
-        workspaceRestoreTimer.Stop(); queuedWorkspace = null; workspaceRestorer?.Cancel();
+        workspaceRestoreTimer.Stop(); queuedWorkspace = null; queuedWorkspaceDisplay = null; workspaceRestorer?.Cancel();
         if (workspaceOperation) { workspaceOperation = false; session?.EndWorkspaceRestore(); }
         if (workspaceRestorer is not null) workspaceProgress?.SetResults(workspaceRestorer.Results, false);
         if (cancelled) notice = "已取消工作区复原；已启动的软件保持打开，已提交位置继续核验。";

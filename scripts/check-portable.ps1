@@ -1,10 +1,16 @@
-param([Parameter(Mandatory)][string]$Directory)
+param([Parameter(Mandatory)][string]$Directory, [switch]$RuntimeOnly)
 $ErrorActionPreference = 'Stop'
 $package = [IO.Path]::GetFullPath($Directory)
-$taskRoot = Split-Path -Parent $PSScriptRoot
-$output = Join-Path $taskRoot ".local/portable-checks/$([Guid]::NewGuid().ToString('N'))"
-New-Item -ItemType Directory -Path $output -Force | Out-Null
-$config = Get-Content -Raw -LiteralPath (Join-Path $package 'BorderlessFlatWindow.App.runtimeconfig.json') | ConvertFrom-Json
+$id = [Guid]::NewGuid().ToString('N')
+if ($RuntimeOnly) {
+    # A copied verifier needs no checkout or writable installation directory.
+    $output = Join-Path ([IO.Path]::GetTempPath()) "bfw-runtime-check-$id"
+} else {
+    $taskRoot = Split-Path -Parent $PSScriptRoot
+    $output = Join-Path $taskRoot ".local/portable-checks/$id"
+    New-Item -ItemType Directory -Path $output -Force | Out-Null
+}
+$config = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $package 'BorderlessFlatWindow.App.runtimeconfig.json') | ConvertFrom-Json
 if (@($config.runtimeOptions.includedFrameworks).Count -ne 2) { throw 'Portable checks require a self-contained desktop package.' }
 
 function Run-PortableChild([string]$Executable, [string[]]$Arguments, [switch]$ObserveRuntime) {
@@ -12,11 +18,15 @@ function Run-PortableChild([string]$Executable, [string[]]$Arguments, [switch]$O
     $start.WorkingDirectory = Split-Path -Parent $Executable
     $start.UseShellExecute = $false; $start.CreateNoWindow = $true; $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
     $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
-    foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+    if ($null -ne $start.PSObject.Properties['ArgumentList']) {
+        foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+    } elseif ($RuntimeOnly -and $Arguments.Count -eq 1 -and $Arguments[0] -eq '--runtime-check') {
+        $start.Arguments = '--runtime-check'
+    } else { throw 'Full portable checks require PowerShell 7.' }
     # Only these child processes see the override; installed .NET is never removed or changed.
-    $start.Environment['DOTNET_ROOT_X64'] = Join-Path $output 'unavailable-runtime'
-    $start.Environment['DOTNET_ROOT'] = $start.Environment['DOTNET_ROOT_X64']
-    $start.Environment['DOTNET_DISABLE_GUI_ERRORS'] = '1'
+    $start.EnvironmentVariables['DOTNET_ROOT_X64'] = Join-Path $output 'unavailable-runtime'
+    $start.EnvironmentVariables['DOTNET_ROOT'] = $start.EnvironmentVariables['DOTNET_ROOT_X64']
+    $start.EnvironmentVariables['DOTNET_DISABLE_GUI_ERRORS'] = '1'
     $process = [Diagnostics.Process]::Start($start)
     $modules = @{}; $watch = [Diagnostics.Stopwatch]::StartNew()
     try {
@@ -41,6 +51,10 @@ $result = Run-PortableChild $app @('--runtime-check') -ObserveRuntime
 if ($result.Code -ne 0 -or !$result.Output.Contains('PASS Production runtime')) { throw "Published runtime initialization failed: $($result.Error)" }
 foreach ($required in @('coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'PresentationNative_cor3.dll')) {
     if (!$result.Modules.ContainsKey($required) -or !$result.Modules[$required].StartsWith($package + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw "Published runtime was not observed inside the package: $required" }
+}
+if ($RuntimeOnly) {
+    [pscustomobject]@{ RuntimeVersion=$config.runtimeOptions.includedFrameworks[0].version; PrivateRuntimeObserved=$true; RuntimeOnly=$true }
+    return
 }
 $recoveryOutput = Join-Path $output 'recovery-fixture'
 # UI fixtures live in a disposable harness. Its production dependencies and

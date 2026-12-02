@@ -11,6 +11,7 @@ public sealed class SpatialOverviewSession
 {
     private Dictionary<Guid, CanvasWindow> windows;
     private string query = "";
+    private RectD[] referenceBounds = [];
     public SpatialOverviewSession(IEnumerable<CanvasWindow> windows, Camera2D camera, SizeD mapSize, Guid? selected = null)
     {
         this.windows = Validate(windows); StartCamera = camera; MapSize = mapSize;
@@ -35,7 +36,12 @@ public sealed class SpatialOverviewSession
             throw new ArgumentException("Overview windows need unique identities and valid bounds.", nameof(windows));
         return copy.ToDictionary(window => window.Id);
     }
-    private OverviewProjection Fit(SizeD size) => OverviewProjection.Fit(windows.Values.Select(window => window.Bounds)
+    public void SetReferenceBounds(IEnumerable<RectD> bounds)
+    {
+        referenceBounds = bounds.Distinct().ToArray();
+        Refit(MapSize);
+    }
+    private OverviewProjection Fit(SizeD size) => OverviewProjection.Fit(windows.Values.Select(window => window.Bounds).Concat(referenceBounds)
         .Append(StartCamera.Bounds).Append(new RectD(PointD.Zero, new SizeD(1, 1))), size, 32);
     public void Refit(SizeD size)
     {

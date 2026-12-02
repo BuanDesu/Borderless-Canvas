@@ -1,5 +1,7 @@
+using BorderlessFlatWindow.Core.Appearance;
 using System.Diagnostics;
 using BorderlessFlatWindow.Application.Bookmarks;
+using BorderlessFlatWindow.Application.Overview;
 using BorderlessFlatWindow.Core.Canvas;
 using BorderlessFlatWindow.Core.Geometry;
 using BorderlessFlatWindow.Presentation;
@@ -12,10 +14,27 @@ internal sealed partial class SpatialOverviewForm
     private SpatialOverviewScene? scene;
     private bool sceneReady;
     private BookmarkLibrary? sceneBookmarks;
-    private void ConfigureScene(BookmarkLibrary? bookmarks, Camera2D camera, RectD[] viewports)
+    private RectD[] sceneViewports = [];
+    private IReadOnlyList<PointD> sceneCanvasOffsets = [];
+    internal void SetPages(IReadOnlyList<(RectD Bounds, string Name)> pages) => scene?.SetPages(pages);
+    internal void SetPageCells(IReadOnlyList<OverviewPageCell> pages) => scene?.SetPageCells(pages);
+    internal void SetTiling(IReadOnlyList<RectD> tiles) => scene?.SetTiling(tiles);
+    private PointD SceneCameraPosition
+    {
+        get
+        {
+            var selected = scene?.SelectedViewport ?? 0;
+            return sceneViewports.Length == 0 ? model.StartCamera.Position : sceneViewports[selected].Position
+                - (selected < sceneCanvasOffsets.Count ? sceneCanvasOffsets[selected] : PointD.Zero);
+        }
+    }
+    private void ConfigureScene(BookmarkLibrary? bookmarks, Camera2D camera, RectD[] viewports, IReadOnlyList<PointD>? canvasOffsets, IReadOnlyList<MonetPalette>? palettes, int primaryViewport)
     {
         sceneBookmarks = bookmarks;
-        scene = new(model, camera.Position, camera.ViewportSize, viewports.Select(r => new RectD(r.Position - camera.Position, r.Size)).ToArray(), ChromeTheme.Candy)
+        sceneViewports = viewports;
+        sceneCanvasOffsets = canvasOffsets ?? [];
+        scene = new(model, camera.Position, camera.ViewportSize, viewports.Select(r => new RectD(r.Position - camera.Position, r.Size)).ToArray(),
+            ChromeTheme.Accents, simple: simple, independentViewports: displayIdentities is not null, canvasOffsets: sceneCanvasOffsets, palettes: palettes, primaryViewport: primaryViewport)
         { Dock = DockStyle.Fill };
         scene.GeometryChanged += RefreshPreviews;
         scene.ConfirmRequested += ConfirmSelection;
@@ -27,12 +46,14 @@ internal sealed partial class SpatialOverviewForm
         {
             if (bookmarks?.CanWrite != true) return;
             var name = AskSceneName("保存窗口布局", "工作区");
-            if (name is not null) { if (WorkspaceActions is not null) WorkspaceActions.Save(this, name, camera.Position); else bookmarks.Add(name, camera.Position); RefreshSceneWorkspaces(); }
+            if (name is not null) { if (WorkspaceActions is not null) WorkspaceActions.Save(this, name, SceneCameraPosition); else bookmarks.Add(name, SceneCameraPosition); RefreshSceneWorkspaces(); }
         };
         scene.ManageRequested += ManageSceneWorkspaces;
         scene.OptionsRequested += () => options.Show(this, PointToClient(Cursor.Position));
         scene.WorkspaceMenuRequested += SceneWorkspaceMenu;
         scene.Frame += AdvanceSceneMotion;
+        scene.ViewportChanged += RefreshSceneWorkspaces;
+        scene.ShowViewports(simple);
         Controls.Add(scene); scene.BringToFront(); RefreshSceneWorkspaces();
     }
     private void RefreshSceneWorkspaces()
@@ -44,7 +65,7 @@ internal sealed partial class SpatialOverviewForm
     {
         if (sceneBookmarks is null) return;
         using var dialog = new Form { Text = "工作区管理", ClientSize = new(820, 580), StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false, Font = Font, TopMost = true };
-        var editor = new BookmarkControl(sceneBookmarks, () => model.StartCamera.Position, () => false, _ => "关闭编辑器后选择总览中的工作区。", () => { }) { Dock = DockStyle.Fill };
+        var editor = new BookmarkControl(sceneBookmarks, () => SceneCameraPosition, () => false, _ => "关闭编辑器后选择总览中的工作区。", () => { }) { Dock = DockStyle.Fill };
         dialog.Controls.Add(editor); ChromeTheme.Apply(dialog); dialog.ShowDialog(this); RefreshSceneWorkspaces();
     }
     private void SceneWorkspaceMenu(Guid id, Point position)
@@ -54,7 +75,7 @@ internal sealed partial class SpatialOverviewForm
         menu.Items.Add("打开并复原", null, (_, _) => { ConfirmedWorkspaceId = id; DialogResult = DialogResult.OK; Close(); });
         if (WorkspaceActions is not null)
         {
-            menu.Items.Add("更新布局（当前视区）", null, (_, _) => { WorkspaceActions.Save(this, entry.Name, model.StartCamera.Position, id); RefreshSceneWorkspaces(); });
+            menu.Items.Add("更新布局（当前视区）", null, (_, _) => { WorkspaceActions.Save(this, entry.Name, SceneCameraPosition, id); RefreshSceneWorkspaces(); });
             menu.Items.Add("查看成员 / 启动项", null, (_, _) => { using var editor = WorkspaceActions.MemberEditor(id); editor.ShowDialog(this); RefreshSceneWorkspaces(); });
         }
         menu.Items.Add("重命名", null, (_, _) => { var name = AskSceneName("重命名工作区", entry.Name); if (name is not null) { sceneBookmarks!.Rename(id, name); RefreshSceneWorkspaces(); } });
@@ -128,7 +149,7 @@ internal sealed partial class SpatialOverviewForm
         if (!animate) scene.ShowFocusImage(false);
         animationPreviewCount = displayCards.Length; AnimateScenePreviews();
         prepareMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        if (!showWithoutActivation) _ = LoadSceneWallpaperAsync();
+        if (!showWithoutActivation && !simple) _ = LoadSceneWallpaperAsync();
     }
     private async Task LoadSceneWallpaperAsync()
     {

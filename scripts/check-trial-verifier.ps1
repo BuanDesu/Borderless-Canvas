@@ -14,6 +14,7 @@ foreach ($name in @('deployment.md', 'compatibility.md', 'workspace-layouts.md',
     [IO.File]::WriteAllText($path, 'Synthetic notice for verifier fixture, not a distributable package.')
 }
 [IO.File]::WriteAllText((Join-Path $baseline 'VERSION.txt'), '0.1.0-preview.2')
+[IO.File]::WriteAllText((Join-Path $baseline '合成指南.md'), 'UTF-8 manifest path fixture.')
 function Save-CheckManifest([string]$Directory, [bool]$Portable = $false) {
     $manifest = [ordered]@{
         schemaVersion = 2; sourceRevision = '1111111111111111111111111111111111111111'; trackedSourcesModified = $false
@@ -36,8 +37,23 @@ function Reject([scriptblock]$Action, [string]$Case = 'unnamed') {
 Save-CheckManifest $baseline
 $zipPath = "$baseline.zip"; Compress-Archive -LiteralPath $baseline -DestinationPath $zipPath
 Verify $baseline $zipPath | Out-Null
+$verifier = Join-Path $PSScriptRoot 'verify-trial.ps1'
+$sourceRevision = '1' * 40
+$archiveHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
+$attestation = & $verifier -Directory $baseline -Archive $zipPath -ExpectedSourceRevision $sourceRevision -ExpectedArchiveSha256 $archiveHash -RequireClean
+if ($attestation.Source -ne $sourceRevision -or $attestation.Version -ne '0.1.0-preview.2' -or $attestation.ArchiveSha256 -ne $archiveHash) {
+    throw 'Verifier did not report the checked release identity.'
+}
+Reject { & $verifier -Directory $baseline -ExpectedSourceRevision ('2' * 40) } 'wrong pinned source'
+Reject { & $verifier -Directory $baseline -Archive $zipPath -ExpectedArchiveSha256 ('0' * 64) } 'wrong pinned archive'
+Reject { & $verifier -Directory $baseline -ExpectedArchiveSha256 $archiveHash } 'pinned archive without ZIP'
+if (Get-Command powershell.exe -ErrorAction SilentlyContinue) {
+    & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $verifier -Directory $baseline -Archive $zipPath `
+        -ExpectedSourceRevision $sourceRevision -ExpectedArchiveSha256 $archiveHash -RequireClean | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Verification failed under Windows PowerShell 5.1.' }
+}
 $caseNumber = 0
-foreach ($kind in @('hash', 'extra', 'missing', 'pdb', 'userdata', 'agent-rules', 'workspace-source', 'harness', 'missing-version', 'source-metadata', 'schema-metadata', 'boolean-metadata', 'missing-notice', 'missing-project-license', 'duplicate', 'escape', 'dirty', 'runtime-mismatch')) {
+foreach ($kind in @('hash', 'extra', 'missing', 'pdb', 'userdata', 'agent-rules', 'workspace-source', 'window-groups', 'tiling', 'harness', 'missing-version', 'source-metadata', 'schema-metadata', 'boolean-metadata', 'missing-notice', 'missing-project-license', 'duplicate', 'escape', 'dirty', 'runtime-mismatch')) {
     $caseNumber++; $directory = Join-Path $checkRoot "case-$caseNumber"
     Copy-Item -LiteralPath $baseline -Destination $directory -Recurse
     $manifestPath = Join-Path $directory 'manifest.json'
@@ -49,6 +65,8 @@ foreach ($kind in @('hash', 'extra', 'missing', 'pdb', 'userdata', 'agent-rules'
         'userdata' { [IO.File]::WriteAllText((Join-Path $directory 'settings.json'), '{}'); Save-CheckManifest $directory }
         'agent-rules' { [IO.File]::WriteAllText((Join-Path $directory 'AGENTS.md'), 'Synthetic local collaboration fixture'); Save-CheckManifest $directory }
         'workspace-source' { [IO.File]::WriteAllText((Join-Path $directory 'BorderlessFlatWindow.WorkspaceSource.dll'), 'Synthetic development source fixture'); Save-CheckManifest $directory }
+        'window-groups' { [IO.File]::WriteAllText((Join-Path $directory 'window-groups.json'), '{}'); Save-CheckManifest $directory }
+        'tiling' { [IO.File]::WriteAllText((Join-Path $directory 'tiling.json'), '{}'); Save-CheckManifest $directory }
         'harness' { [IO.File]::WriteAllText((Join-Path $directory 'BorderlessFlatWindow.App.Checks.dll'), 'Synthetic fixture'); Save-CheckManifest $directory }
         'missing-version' { $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json; $manifest.applicationVersion = ''; $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath }
         'source-metadata' { $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json; $manifest.sourceRevision = 'invalid'; $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath }
@@ -143,4 +161,5 @@ foreach ($encoding in @([Text.Encoding]::UTF8, [Text.Encoding]::Unicode)) {
     }
 }
 Write-Output 'PASS Trial verifier validates compiled framework-dependent and synthetic isolated-runtime layouts; rejects changed/missing/unlisted payload, symbols/user data, notices, metadata, cross-tool patch mismatch, duplicate and escaping ZIP entries.'
+Write-Output 'PASS Trial verifier checks independently supplied source and ZIP hashes and supports the stock Windows PowerShell verifier path.'
 Write-Output 'PASS Private-build verification rejects local workspace/profile paths in UTF-8/UTF-16 (both byte alignments) and slash/JSON forms without printing values, while accepting unrelated vendor paths.'

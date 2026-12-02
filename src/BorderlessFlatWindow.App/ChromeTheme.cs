@@ -1,37 +1,40 @@
 using System.Drawing.Drawing2D;
 using System.Runtime.CompilerServices;
+using BorderlessFlatWindow.Core;
 using BorderlessFlatWindow.Core.Appearance;
 namespace BorderlessFlatWindow.App;
 
 internal static class ChromeTheme
 {
-    private sealed class Surface { internal bool Hover, Pressed, Applied, Game, Square; internal Color? Accent; }
+    private sealed class Surface { internal bool Hover, Pressed, Applied, TracksMenu; internal Color? Accent; }
     private static readonly ConditionalWeakTable<Control, Surface> styled = new();
-    private static Color[] colors = [ColorOf(CandyPalette.Default.Primary), ColorOf(CandyPalette.Default.Secondary), ColorOf(CandyPalette.Default.Tertiary), ColorOf(CandyPalette.Default.Quaternary)];
-    internal static Color Ink => Mix(Color.FromArgb(249, 250, 253), Purple, .035f);
-    internal static Color Panel => Mix(Color.White, Purple, .025f);
-    internal static readonly Color Text = Color.FromArgb(35, 30, 49), Muted = Color.FromArgb(89, 82, 107);
-    internal static Color Purple => colors[0];
-    internal static Color Cyan => colors[1];
-    internal static Color Pink => colors[2];
-    internal static Color Lime => colors[3];
-    internal static Color[] Candy => colors;
-    private static Color ColorOf(Rgb c) => Color.FromArgb(c.R, c.G, c.B);
-    internal static void SetPalette(CandyPalette next)
+    private static readonly Font menuFont = new("Segoe UI", 10);
+    internal static MonetPalette MainPalette { get; private set; } = MonetPalette.FromSeed(0xff0078d4, false);
+    internal static Color Ink => MainPalette.Surface;
+    internal static Color Panel => MainPalette.Panel;
+    internal static Color Text => MainPalette.Text;
+    internal static Color Muted => MainPalette.Muted;
+    internal static Color Purple => MainPalette.Primary;
+    internal static Color Cyan => MainPalette.OnContainer;
+    internal static Color Pink => MainPalette.Primary;
+    internal static Color Lime => MainPalette.Muted;
+    internal static Color[] Accents { get; private set; } = [Purple, Cyan, Pink, Lime];
+
+    internal static void SetPalette(MonetPalette palette)
     {
-        var old = colors; colors = [ColorOf(next.Primary), ColorOf(next.Secondary), ColorOf(next.Tertiary), ColorOf(next.Quaternary)];
+        if (MainPalette == palette) return;
+        var old = Accents;
+        MainPalette = palette;
+        Accents = [Purple, Cyan, Pink, Lime];
         foreach (var pair in styled)
-            if (pair.Value.Accent is { } accent && Array.IndexOf(old, accent) is var index && index >= 0) pair.Value.Accent = colors[index];
+            if (pair.Value.Accent is { } accent && Array.IndexOf(old, accent) is var index && index >= 0)
+                pair.Value.Accent = Accents[index];
     }
     internal static Color OnAccent(Color color)
     {
+        if (color == MainPalette.Primary) return MainPalette.OnPrimary;
         var rgb = new Rgb(color.R, color.G, color.B);
         return rgb.Contrast(new(255, 255, 255)) >= rgb.Contrast(new(0, 0, 0)) ? Color.White : Color.Black;
-    }
-    internal static void Game(Button button, Color? accent = null, bool square = false)
-    {
-        var surface = styled.GetOrCreateValue(button); surface.Game = true; surface.Accent = accent; surface.Square = square;
-        if (button is ChromeButton chrome) { chrome.GameShape = true; chrome.SquareShape = square; chrome.UpdateShape(); }
     }
     internal static void Accent(Button button, Color color) => styled.GetOrCreateValue(button).Accent = color;
     internal static void Apply(Control root)
@@ -55,7 +58,8 @@ internal static class ChromeTheme
                 }
                 break;
             case Label label: label.BackColor = Color.Transparent; break;
-            case TextBox box: box.BackColor = Color.White; box.BorderStyle = BorderStyle.FixedSingle; break;
+            case TextBox box: box.BackColor = Panel; box.BorderStyle = BorderStyle.FixedSingle; break;
+            case ComboBox combo: combo.BackColor = Panel; break;
             case ListView list: list.BackColor = Panel; list.BorderStyle = BorderStyle.None; break;
             case CheckedListBox list: list.BackColor = Panel; list.BorderStyle = BorderStyle.None; list.IntegralHeight = false; break;
             case TabControl tabs:
@@ -76,18 +80,34 @@ internal static class ChromeTheme
     }
     internal static void StyleMenu(ToolStrip menu)
     {
-        menu.Renderer = new ToolStripProfessionalRenderer(new CandyMenuColors()); menu.BackColor = Panel; menu.ForeColor = Text;
-        menu.Font = new Font("Segoe UI", 10); menu.Padding = new(6);
+        ApplyMenuColors(menu, MainPalette);
+        menu.Font = menuFont;
+        menu.Padding = new(6);
+        var state = styled.GetOrCreateValue(menu);
+        if (menu is ToolStripDropDown popup && !state.TracksMenu)
+        {
+            state.TracksMenu = true;
+            popup.Opened += (_, _) => ApplyMenuColors(popup, DesktopColors.At(popup.Bounds));
+        }
     }
-    private sealed class CandyMenuColors : ProfessionalColorTable
+
+    private static void ApplyMenuColors(ToolStrip menu, MonetPalette palette)
     {
-        public override Color ToolStripDropDownBackground => Panel;
-        public override Color ImageMarginGradientBegin => Panel;
-        public override Color ImageMarginGradientMiddle => Panel;
-        public override Color ImageMarginGradientEnd => Panel;
-        public override Color MenuItemSelected => Mix(Color.White, Purple, .12f);
-        public override Color MenuItemBorder => Mix(Color.White, Purple, .25f);
-        public override Color MenuBorder => Mix(Color.White, Purple, .2f);
+        menu.Renderer = SystemInformation.HighContrast ? new ToolStripSystemRenderer()
+            : new ToolStripProfessionalRenderer(new DesktopMenuColors(palette));
+        menu.BackColor = palette.Panel;
+        menu.ForeColor = palette.Text;
+    }
+
+    private sealed class DesktopMenuColors(MonetPalette palette) : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground => palette.Panel;
+        public override Color ImageMarginGradientBegin => palette.Panel;
+        public override Color ImageMarginGradientMiddle => palette.Panel;
+        public override Color ImageMarginGradientEnd => palette.Panel;
+        public override Color MenuItemSelected => palette.Layer;
+        public override Color MenuItemBorder => palette.Primary;
+        public override Color MenuBorder => palette.Outline;
     }
     internal static GraphicsPath Round(RectangleF r, float radius = 14)
     {
@@ -97,61 +117,72 @@ internal static class ChromeTheme
     internal static void Glass(Graphics g, RectangleF r, Color accent, bool selected = false, bool pressed = false)
     {
         if (r.Width < 2 || r.Height < 2) return; g.SmoothingMode = SmoothingMode.AntiAlias;
-        if (!pressed) for (var i = 5; i > 0; i--) { var s = r; s.Offset(0, i + 2); s.Inflate(i / 2f, i / 2f); using var path = Round(s); using var brush = new SolidBrush(Color.FromArgb(4 + (selected ? 2 : 0), accent)); g.FillPath(brush, path); }
-        using var shape = Round(r, 16); using var fill = new LinearGradientBrush(r, Color.FromArgb(210, Mix(Color.White, accent, .025f)), Color.FromArgb(155, Mix(Color.White, accent, .18f)), 90); g.FillPath(fill, shape);
-        using var rim = new Pen(selected ? accent : Color.FromArgb(210, Color.White), selected ? 2 : 1.5f); g.DrawPath(rim, shape);
+        using var surface = Round(r, 7);
+        using var paper = new SolidBrush(selected && !SystemInformation.HighContrast ? MainPalette.Layer : Panel);
+        using var border = new Pen(selected ? accent : MainPalette.Outline, selected ? 2 : 1);
+        g.FillPath(paper, surface);
+        g.DrawPath(border, surface);
     }
     internal static Color Mix(Color a, Color b, float t) => Color.FromArgb((int)(a.R * (1 - t) + b.R * t), (int)(a.G * (1 - t) + b.G * t), (int)(a.B * (1 - t) + b.B * t));
     internal static void PaintButton(Button b, Graphics g)
     {
         if (b.Width < 8 || b.Height < 8) return;
         var s = styled.GetOrCreateValue(b); if (b.BackColor != Color.Transparent) g.Clear(b.BackColor);
-        if (s.Game) { DrawGameButton(g, b, s); return; }
-        var r = new RectangleF(4, s.Pressed ? 5 : s.Hover ? 1 : 2, b.Width - 8, b.Height - 9); Glass(g, r, s.Accent ?? Purple, b.Focused || s.Hover, s.Pressed);
-        if (s.Accent is { } accent && b.Enabled) { using var shape = Round(r); using var fill = new LinearGradientBrush(r, accent, accent == Pink ? Purple : Cyan, 25); g.FillPath(fill, shape); using var shine = new Pen(Color.FromArgb(170, Color.White)); g.DrawArc(shine, r.X + 2, r.Y + 2, r.Width - 4, r.Height - 4, 190, 120); }
-        TextRenderer.DrawText(g, b.Text, b.Font, Rectangle.Round(r), b.Enabled ? s.Accent is null ? Text : OnAccent(Mix(s.Accent.Value, s.Accent == Pink ? Purple : Cyan, .5f)) : Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.WordBreak);
-    }
-    private static void DrawGameButton(Graphics g, Button button, Surface state)
-    {
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        var width = state.Square ? button.Width - 6 : Math.Min(button.Width, button.Height) - 8;
-        var height = Math.Min(button.Width, button.Height) - 8;
-        var r = new RectangleF((button.Width - width) / 2f, state.Pressed ? 6 : 2, width, height);
-        var accent = state.Accent ?? Mix(Color.White, Purple, .75f);
-        if (!button.Enabled) accent = Mix(accent, Panel, .6f);
-        if (state.Hover) accent = Mix(accent, Color.White, .16f);
-        SvgKeycap.Draw(g, r, accent, state.Square);
-        if (button.Focused) { using var outline = Round(RectangleF.Inflate(r, -2, -2), state.Square ? 10 : height / 2); using var focus = new Pen(Purple, 2); g.DrawPath(focus, outline); }
-        TextRenderer.DrawText(g, button.Text, button.Font, Rectangle.Round(r), button.Enabled ? OnAccent(Mix(accent, Color.White, .15f)) : Muted,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        var bounds = new RectangleF(2, s.Pressed ? 4 : 2, b.Width - 5, b.Height - 6);
+        Glass(g, bounds, s.Accent ?? Purple, b.Enabled && (s.Hover || b.Focused), s.Pressed);
+        if (b.Enabled && s.Accent is { } accent)
+        {
+            using var surface = Round(bounds, 7);
+            using var fill = new SolidBrush(SystemInformation.HighContrast ? SystemColors.Highlight : s.Hover ? Mix(accent, Text, .09f) : accent);
+            g.FillPath(fill, surface);
+        }
+        var selected = b is ChromeButton { SelectedChoice: true };
+        if (selected && b.Enabled)
+        {
+            using var surface = Round(bounds, 7);
+            using var fill = new SolidBrush(MainPalette.Container);
+            g.FillPath(fill, surface);
+        }
+        if (b.Focused)
+        {
+            using var focus = new Pen(s.Accent is null ? Purple : SystemInformation.HighContrast ? SystemColors.HighlightText : OnAccent(s.Accent.Value)) { DashStyle = DashStyle.Dot };
+            using var outline = Round(RectangleF.Inflate(bounds, -3, -3), 8);
+            g.DrawPath(focus, outline);
+        }
+        TextRenderer.DrawText(g, b.Text, b.Font, Rectangle.Round(bounds), b.Enabled && s.Accent is { } color ? SystemInformation.HighContrast ? SystemColors.HighlightText : OnAccent(color) : !b.Enabled ? Muted : selected ? MainPalette.OnContainer : Text,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
     }
     private static void DrawTab(object? sender, DrawItemEventArgs e)
     {
         if (sender is not TabControl tabs) return;
         using (var fill = new SolidBrush(Ink)) e.Graphics.FillRectangle(fill, e.Bounds);
-        var selected = tabs.SelectedIndex == e.Index; var r = Rectangle.Inflate(e.Bounds, -4, -5); if (selected) Glass(e.Graphics, r, Purple);
+        var selected = tabs.SelectedIndex == e.Index;
+        var r = Rectangle.Inflate(e.Bounds, -3, -4);
+        if (selected && r.Width > 1 && r.Height > 1)
+        {
+            using var shape = Round(r, 6);
+            using var fill = new SolidBrush(MainPalette.Container);
+            e.Graphics.FillPath(fill, shape);
+        }
         if (selected && tabs.Focused) { using var shape = Round(r, 16); using var focus = new Pen(Purple, 2); e.Graphics.DrawPath(focus, shape); }
-        TextRenderer.DrawText(e.Graphics, tabs.TabPages[e.Index].Text, tabs.Font, r, selected ? Text : Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(e.Graphics, tabs.TabPages[e.Index].Text, tabs.Font, r, selected ? MainPalette.OnContainer : Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
     }
     internal static void PaintNavigation(TabControl tabs, Graphics graphics)
     {
         using var background = new SolidBrush(Ink);
         var content = tabs.DisplayRectangle; content.Inflate(2, 2);
         using (var eraseNativeEdge = new Pen(Ink, 6)) graphics.DrawRectangle(eraseNativeEdge, content);
-        graphics.FillRectangle(background, 0, 0, tabs.Width, Math.Max(1, tabs.DisplayRectangle.Top));
+        if (tabs.Alignment == TabAlignment.Left)
+            graphics.FillRectangle(background, 0, 0, Math.Max(1, tabs.DisplayRectangle.Left), tabs.Height);
+        else graphics.FillRectangle(background, 0, 0, tabs.Width, Math.Max(1, tabs.DisplayRectangle.Top));
         for (var i = 0; i < tabs.TabCount; i++)
             DrawTab(tabs, new DrawItemEventArgs(graphics, tabs.Font, tabs.GetTabRect(i), i, DrawItemState.Default));
     }
     internal static void Grid(Graphics g, Rectangle bounds)
     {
         if (bounds.Width < 1 || bounds.Height < 1) return;
-        using var fill = new LinearGradientBrush(bounds, Mix(Color.White, Cyan, .035f), Mix(Color.White, Purple, .075f), 65); g.FillRectangle(fill, bounds);
-        Glow(g, new(bounds.Width * .05f, bounds.Height * .35f, bounds.Width * .85f, bounds.Height * .9f), Cyan);
-        Glow(g, new(bounds.Width * .55f, bounds.Height * .45f, bounds.Width * .8f, bounds.Height * .9f), Pink);
-    }
-    private static void Glow(Graphics g, RectangleF rect, Color color)
-    {
-        using var path = new GraphicsPath(); path.AddEllipse(rect); using var glow = new PathGradientBrush(path) { CenterColor = Color.FromArgb(55, color), SurroundColors = [Color.FromArgb(0, color)] }; g.FillPath(glow, path);
+        using var plain = new SolidBrush(Ink);
+        g.FillRectangle(plain, bounds);
     }
     internal static void Mark(Graphics g, Rectangle rect)
     {
@@ -187,7 +218,9 @@ internal sealed class ChromeTabs : TabControl
         {
             var scale = DeviceDpi / 96f;
             var width = TabPages.Cast<TabPage>().Max(page => TextRenderer.MeasureText(page.Text, Font).Width) + (int)(24 * scale);
-            var size = new Size(Math.Max(72, width), Math.Max((int)(38 * scale), Font.Height + (int)(16 * scale)));
+            var itemHeight = Math.Max((int)(38 * scale), Font.Height + (int)(16 * scale));
+            var size = Alignment == TabAlignment.Left ? new Size(itemHeight, Math.Max((int)(106 * scale), width))
+                : new Size(Math.Max(72, width), itemHeight);
             if (!Multiline) Multiline = true;
             if (ItemSize != size) ItemSize = size;
         }
@@ -214,19 +247,16 @@ internal sealed class ChromeTabs : TabControl
 }
 internal sealed class CanvasHeader : Control
 {
-    internal ChromeButton CollapseButton { get; } = new() { Text = "", AccessibleName = "收起面板", Anchor = AnchorStyles.Top | AnchorStyles.Right };
+    private readonly Icon mark = BrandIcon.Load(64);
+    internal ChromeButton CollapseButton { get; } = new() { Text = "−", AccessibleName = "收起面板", Anchor = AnchorStyles.Top | AnchorStyles.Right };
     internal CanvasHeader()
     {
         DoubleBuffered = true; ResizeRedraw = true; Height = 78; Dock = DockStyle.Top;
-        CollapseButton.Artwork = graphics =>
-        {
-            PixelAccessory.Draw(graphics, CollapseButton.ClientRectangle, "button", CollapseButton.Focused ? ChromeTheme.Purple : ChromeTheme.Cyan);
-        };
         Controls.Add(CollapseButton);
     }
     protected override void OnLayout(LayoutEventArgs e)
     {
-        var height = (int)(78 * DeviceDpi / 96f); if (Height != height) Height = height;
+        var height = (int)(66 * DeviceDpi / 96f); if (Height != height) Height = height;
         var scale = DeviceDpi / 96f; CollapseButton.Size = new((int)(48 * scale), (int)(48 * scale));
         CollapseButton.Location = new(Width - (int)(56 * scale), (int)(12 * scale));
         base.OnLayout(e);
@@ -235,14 +265,15 @@ internal sealed class CanvasHeader : Control
     {
         var g = e.Graphics; g.Clear(ChromeTheme.Ink); g.SmoothingMode = SmoothingMode.AntiAlias;
         var s = DeviceDpi / 96f;
-        // A quiet pearl shell, one recessed display, and equal left/right accessory slots.
-        var lcd = new RectangleF(60 * s, 16 * s, Math.Max(140 * s, Width - 120 * s), 40 * s);
-        using var screen = ChromeTheme.Round(lcd, 13); using var tint = new LinearGradientBrush(lcd, ChromeTheme.Panel, ChromeTheme.Mix(Color.White, ChromeTheme.Cyan, .2f), 95); g.FillPath(tint, screen);
-        using var inset = new Pen(Color.FromArgb(45, ChromeTheme.Purple), s); g.DrawPath(inset, screen);
-        using var title = PixelFont.Create(15);
-        TextRenderer.DrawText(g, "BORDERLESS", title, Rectangle.Round(lcd), ChromeTheme.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-        PixelAccessory.Draw(g, new(8 * s, 12 * s, 48 * s, 48 * s), "heart", ChromeTheme.Pink);
+        using var titleFont = new Font(Font.FontFamily, 15, FontStyle.Bold);
+        using var line = new Pen(ChromeTheme.Mix(ChromeTheme.Ink, ChromeTheme.Muted, .24f));
+        var markSize = (int)(37 * s);
+        g.DrawIcon(mark, new Rectangle((int)(12 * s), (Height - markSize) / 2, markSize, markSize));
+        TextRenderer.DrawText(g, ProductBrand.Name, titleFont, new Rectangle((int)(58 * s), 0, Math.Max(0, Width - (int)(120 * s)), Height),
+            ChromeTheme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        g.DrawLine(line, 12 * s, Height - 1, Width - 12 * s, Height - 1);
     }
+    protected override void Dispose(bool disposing) { if (disposing) mark.Dispose(); base.Dispose(disposing); }
 }
 internal sealed class PlayerScreenPanel : Panel
 {
@@ -252,8 +283,8 @@ internal sealed class PlayerScreenPanel : Panel
         e.Graphics.Clear(ChromeTheme.Ink);
         var frame = new RectangleF(8, 0, Width - 16, Height - 6);
         if (frame.Width < 2 || frame.Height < 2) return;
-        using var outline = ChromeTheme.Round(frame, 26);
+        using var outline = ChromeTheme.Round(frame, 9);
         using var color = new SolidBrush(ChromeTheme.Panel); e.Graphics.FillPath(color, outline);
-        using var rim = new Pen(Color.FromArgb(55, ChromeTheme.Purple), 1); e.Graphics.DrawPath(rim, outline);
+        using var rim = new Pen(ChromeTheme.MainPalette.Outline, 1); e.Graphics.DrawPath(rim, outline);
     }
 }

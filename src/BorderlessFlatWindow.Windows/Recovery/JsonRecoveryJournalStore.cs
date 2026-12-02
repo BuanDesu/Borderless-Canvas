@@ -36,7 +36,8 @@ public sealed class JsonRecoveryJournalStore : IRecoveryJournalStore
                 throw new InvalidDataException("Unsupported or incomplete recovery journal; file preserved.");
             var entries = dto.Entries.Select(item => new RecoveryEntry(item.Id,
                 new NativeWindowIdentity(checked((nint)item.Handle), item.ProcessId, item.Created),
-                new(item.Placement!, new PixelRect(item.Left, item.Top, item.Right, item.Bottom)), item.Marker, item.Armed)).ToArray();
+                new(item.Placement!, new PixelRect(item.Left, item.Top, item.Right, item.Bottom), item.Region, item.VisibilityManaged),
+                item.Marker, item.Armed)).ToArray();
             var journal = new RecoveryJournal(dto.SessionId, dto.Revision, Array.AsReadOnly(entries));
             journal.Validate();
             return journal;
@@ -53,7 +54,7 @@ public sealed class JsonRecoveryJournalStore : IRecoveryJournalStore
             journal.Entries.Select(entry => new EntryDto(entry.Id, entry.Identity.Handle.ToInt64(), entry.Identity.ProcessId,
                 entry.Identity.ProcessCreationFileTime, entry.Original.Placement, entry.Original.PhysicalBounds.Left,
                 entry.Original.PhysicalBounds.Top, entry.Original.PhysicalBounds.Right, entry.Original.PhysicalBounds.Bottom,
-                entry.Marker, entry.Armed)).ToArray());
+                entry.Marker, entry.Armed, entry.Original.Region, entry.Original.VisibilityManaged)).ToArray());
         var bytes = JsonSerializer.SerializeToUtf8Bytes(dto, Options);
         if (bytes.Length > MaxBytes) throw new InvalidDataException("Recovery journal exceeds size limit.");
         var temporary = JournalPath + $".{Guid.NewGuid():N}.tmp";
@@ -61,13 +62,28 @@ public sealed class JsonRecoveryJournalStore : IRecoveryJournalStore
         {
             using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             { file.Write(bytes); file.Flush(flushToDisk: true); }
-            File.Move(temporary, JournalPath, overwrite: true);
+            for (var retry = 0; ; retry++)
+            {
+                try { File.Move(temporary, JournalPath, overwrite: true); break; }
+                catch (Exception error) when (retry < 3 && IsTransientReplaceError(error) && File.Exists(temporary))
+                {
+                    // Handles opened briefly by other processes can block the rename. Retry the same flushed file.
+                    Thread.Sleep(10 << retry);
+                }
+            }
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
+    private static bool IsTransientReplaceError(Exception error) => error is IOException or UnauthorizedAccessException
+        && (uint)error.HResult is 0x80070005 or 0x80070020 or 0x80070021; // Access denied, sharing violation, lock violation.
+
     public void Dispose() { if (disposed) return; disposed = true; lease.Dispose(); }
     private sealed record JournalDto(int Version, Guid SessionId, long Revision, EntryDto[]? Entries);
     private sealed record EntryDto(Guid Id, long Handle, uint ProcessId, long Created, SavedWindowPlacement? Placement,
-        int Left, int Top, int Right, int Bottom, int Marker, bool Armed);
+        int Left, int Top, int Right, int Bottom, int Marker, bool Armed,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        SavedWindowRegion? Region = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        bool VisibilityManaged = false);
 }

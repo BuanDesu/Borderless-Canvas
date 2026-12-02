@@ -1,15 +1,27 @@
-param([Parameter(Mandatory)][string]$Directory, [string]$Archive, [switch]$RequireClean, [switch]$RejectLocalBuildPaths)
+param(
+    [Parameter(Mandatory)][string]$Directory,
+    [string]$Archive,
+    [switch]$RequireClean,
+    [switch]$RejectLocalBuildPaths,
+    [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$ExpectedSourceRevision,
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedArchiveSha256
+)
 $ErrorActionPreference = 'Stop'
+if ($ExpectedArchiveSha256 -and !$Archive) { throw 'An expected archive hash requires an archive path.' }
 $root = [IO.Path]::GetFullPath($Directory).TrimEnd([IO.Path]::DirectorySeparatorChar)
 $prefix = $root + [IO.Path]::DirectorySeparatorChar
 $manifestPath = Join-Path $root 'manifest.json'
 foreach ($path in @($root, $manifestPath)) {
     if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse points are not package payload.' }
 }
-$manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+$manifestBytes = [IO.File]::ReadAllBytes($manifestPath)
+$manifestStream = [IO.MemoryStream]::new($manifestBytes, $false)
+$manifestReader = [IO.StreamReader]::new($manifestStream)
+try { $manifest = $manifestReader.ReadToEnd() | ConvertFrom-Json } finally { $manifestReader.Dispose() }
 if ($manifest.schemaVersion -ne 2 -or $manifest.sourceRevision -notmatch '^[0-9a-f]{40}$' -or $manifest.applicationVersion -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or
     $manifest.trackedSourcesModified -isnot [bool] -or $manifest.frameworkDependent -isnot [bool] -or
     $manifest.platform -ne 'win-x64' -or !@($manifest.files).Count -or ($RequireClean -and $manifest.trackedSourcesModified)) { throw 'Manifest source/deployment metadata is invalid or not clean.' }
+if ($ExpectedSourceRevision -and $manifest.sourceRevision -ne $ExpectedSourceRevision) { throw 'Manifest does not match the expected source revision.' }
 function Resolve-PayloadPath([string]$Name) {
     if (!$Name -or [IO.Path]::IsPathRooted($Name) -or $Name.Contains(':') -or
         @($Name -split '[/\\]' | Where-Object { $_ -in @('', '.', '..') -or $_ -match '[. ]$' }).Count) { throw 'Invalid relative payload path.' }
@@ -40,7 +52,7 @@ foreach ($entry in $manifest.files) {
     if (!$names.Add($entry.name.Replace('\', '/')) -or $entry.name -eq 'manifest.json' -or $entry.sha256 -notmatch '^[0-9a-fA-F]{64}$' -or
         $entry.bytes -isnot [long] -and $entry.bytes -isnot [int] -or $entry.bytes -lt 0) { throw 'Invalid/duplicate payload metadata.' }
     if ([IO.Path]::GetFileName($path) -eq 'AGENTS.md' -or $entry.name -match '(^|[/\\])(\.git|\.agents|\.codex|\.local|artifacts)([/\\]|$)') { throw 'Local collaboration and runtime materials must not be distributed.' }
-    if ([IO.Path]::GetFileName($path) -match '^(settings|recovery|bookmarks)\.json$' -or [IO.Path]::GetExtension($path) -eq '.pdb') { throw 'Runtime user data or debug symbols must not be distributed.' }
+    if ([IO.Path]::GetFileName($path) -match '^(settings|recovery|bookmarks|window-groups|tiling)\.json(?:\.lock)?$' -or [IO.Path]::GetExtension($path) -eq '.pdb') { throw 'Runtime user data or debug symbols must not be distributed.' }
     if ([IO.Path]::GetFileName($path) -match '^BorderlessFlatWindow\..*(Checks|Lab|WorkspaceSource)\.' ) { throw 'Verification harnesses and laboratories must not be distributed.' }
     if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -ne $entry.bytes -or
         (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $entry.sha256) { throw 'Payload length/hash mismatch.' }
@@ -86,7 +98,7 @@ foreach ($app in @('App', 'Recovery', 'Probe')) {
     foreach ($suffix in @('.exe', '.dll', '.deps.json')) { if (!$names.Contains("$($toolPrefix)BorderlessFlatWindow.$app$suffix")) { throw 'Application payload missing.' } }
     $configName = "$($toolPrefix)BorderlessFlatWindow.$app.runtimeconfig.json"
     if (!$names.Contains($configName)) { throw 'Application runtime configuration missing.' }
-    $config = Get-Content -Raw -LiteralPath (Join-Path $root $configName) | ConvertFrom-Json
+    $config = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root $configName) | ConvertFrom-Json
     if ($manifest.frameworkDependent) {
         if ($null -ne $config.runtimeOptions.includedFrameworks -or !$manifest.requiredRuntime -or
             $null -eq $config.runtimeOptions.framework -and $null -eq $config.runtimeOptions.frameworks) { throw 'Framework-dependent configuration is inconsistent.' }
@@ -103,9 +115,20 @@ foreach ($app in @('App', 'Recovery', 'Probe')) {
             (($manifest.bundledFrameworks | ForEach-Object { "$($_.name)/$($_.version)" } | Sort-Object) -join ',')) { throw 'Desktop runtime configuration is incomplete.' }
     }
 }
+$archiveSha256 = $null
 if ($Archive) {
-    $zip = [IO.Compression.ZipFile]::OpenRead([IO.Path]::GetFullPath($Archive))
+    $archivePath = [IO.Path]::GetFullPath($Archive)
+    if (!('System.IO.Compression.ZipArchive' -as [type])) { Add-Type -AssemblyName System.IO.Compression }
+    # Hash and inspect the same opened archive. Windows PowerShell 5.1 can run this check on a clean host.
+    $archiveStream = [IO.File]::Open($archivePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    $zip = $null
     try {
+        $manifestHash = [BitConverter]::ToString($sha256.ComputeHash($manifestBytes)).Replace('-', '')
+        $archiveSha256 = [BitConverter]::ToString($sha256.ComputeHash($archiveStream)).Replace('-', '')
+        if ($ExpectedArchiveSha256 -and $archiveSha256 -ne $ExpectedArchiveSha256) { throw 'ZIP does not match the expected SHA-256.' }
+        $archiveStream.Position = 0
+        $zip = [IO.Compression.ZipArchive]::new($archiveStream, [IO.Compression.ZipArchiveMode]::Read, $true)
         $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $zipPrefix = (Split-Path $root -Leaf) + '/'
         foreach ($entry in $zip.Entries) {
@@ -117,10 +140,20 @@ if ($Archive) {
             if ($name.EndsWith('/')) { if (!(Test-Path -LiteralPath $path -PathType Container)) { throw 'ZIP directory mismatch.' }; continue }
             if (!$seen.Add($relative) -or !(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -ne $entry.Length) { throw 'ZIP duplicate or mismatched payload.' }
             $stream = $entry.Open()
-            try { $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) } finally { $stream.Dispose() }
+            try { $hash = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '') } finally { $stream.Dispose() }
+            if ($relative -eq 'manifest.json' -and $hash -ne $manifestHash) { throw 'ZIP manifest differs from verified package metadata.' }
             if ($hash -ne (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash) { throw 'ZIP payload hash differs from directory.' }
         }
         if ($seen.Count -ne $paths.Count) { throw 'ZIP file count mismatch.' }
-    } finally { $zip.Dispose() }
+    } finally {
+        if ($zip) { $zip.Dispose() }
+        $sha256.Dispose()
+        $archiveStream.Dispose()
+    }
 }
-[pscustomobject]@{ Source = $manifest.sourceRevision; Deployment = $manifest.deployment; Files = $paths.Count; ArchiveVerified = [bool]$Archive; Clean = !$manifest.trackedSourcesModified }
+$releaseChecksRun = $manifest.portableChecksRun -is [bool] -and $manifest.portableChecksRun -and
+    $manifest.nativeChecksRun -is [bool] -and $manifest.nativeChecksRun -and
+    $manifest.nativeOverviewChecksRun -is [bool] -and $manifest.nativeOverviewChecksRun
+[pscustomobject]@{ Source = $manifest.sourceRevision; Version = $manifest.applicationVersion; Deployment = $manifest.deployment; Files = $paths.Count
+    ArchiveVerified = [bool]$Archive; ArchiveSha256 = $archiveSha256; Clean = !$manifest.trackedSourcesModified
+    SelfContained = !$manifest.frameworkDependent; ReleaseChecksRun = $releaseChecksRun }

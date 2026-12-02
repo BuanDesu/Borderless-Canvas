@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using BorderlessFlatWindow.Core;
 using BorderlessFlatWindow.Core.Geometry;
 
 namespace BorderlessFlatWindow.Presentation;
@@ -34,10 +35,11 @@ public sealed class SpatialOverviewWindow : IDisposable
     public bool Enabled => !closed && IsWindowEnabled(Handle);
     public SizeD ClientPixels => GetClientRect(Handle, out var rect) ? new(rect.Right, rect.Bottom) : bounds.Size;
 
-    public SpatialOverviewWindow(SpatialOverviewView view, PixelRect bounds, Func<nint, bool, bool> configure, bool showInTaskbar, bool measureShow = false)
+    public SpatialOverviewWindow(SpatialOverviewView view, PixelRect bounds, Func<nint, bool, bool> configure, bool showInTaskbar, bool measureShow = false,
+        ImageSource? icon = null)
     {
         this.view = view; this.bounds = bounds; this.configure = configure; this.measureShow = measureShow;
-        window = new Window { Title = "BFW 空间总览", WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
+        window = new Window { Title = ProductBrand.OverviewTitle, Icon = icon, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
             AllowsTransparency = false, Background = Brushes.Transparent, Topmost = true, ShowActivated = false,
             ShowInTaskbar = showInTaskbar, Width = bounds.Width, Height = bounds.Height, Content = view };
         window.SourceInitialized += Initialize;
@@ -59,7 +61,7 @@ public sealed class SpatialOverviewWindow : IDisposable
         if (!SetWindowPos(handle, 0, bounds.Left, bounds.Top, bounds.Width, bounds.Height, 0x214))
             throw new Win32Exception(Marshal.GetLastPInvokeError());
         NativeBackdropAccepted = configure(handle, !SystemParameters.HighContrast);
-        if (!NativeBackdropAccepted) view.Background = SystemParameters.HighContrast ? SystemColors.WindowBrush : new SolidColorBrush(Color.FromRgb(228, 232, 247));
+        view.ConfigureBackdrop(NativeBackdropAccepted, SystemParameters.HighContrast);
         EnsureLayout();
     }
     public void EnsureLayout()

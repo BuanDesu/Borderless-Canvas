@@ -16,7 +16,7 @@ internal sealed partial class MainForm
         Directory.CreateDirectory(directory);
         using var form = new MainForm(new SchedulingCatalog(), showWithoutActivation: true,
             journalPath: Path.Combine(directory, "recovery.json"), bookmarksPath: Path.Combine(directory, "bookmarks.json"),
-            settingsPath: Path.Combine(directory, "settings.json")) { Opacity = 0, ShowInTaskbar = false };
+            settingsPath: Path.Combine(directory, "settings.json"), displayCatalog: new FixtureDisplayCatalog()) { Opacity = 0, ShowInTaskbar = false };
         _ = form.Handle;
         form.management.CheckNavigationScheduling();
         // Only this transparent fixture is shown. Its catalog remains synthetic.
@@ -75,7 +75,7 @@ internal sealed partial class ManagedCanvasControl
     {
         if (globalInput is not null || session?.IsRunning == true) throw new InvalidOperationException("Isolated fixture required.");
         automaticAdmission.Checked = false;
-        session!.Start([], DateTimeOffset.UtcNow);
+        if (!session!.Start([], DateTimeOffset.UtcNow)) throw new InvalidOperationException("Synthetic navigation session did not start: " + session.Message);
         lastSnapshot = new(DateTimeOffset.UtcNow, []);
         RefreshState();
         var refreshes = 0;
@@ -193,7 +193,7 @@ internal sealed partial class ManagedCanvasControl
         public long TickCount => Interlocked.Read(ref Time);
         public nint Foreground => 0;
         public bool MenuActive => false;
-        public bool Down(int key) => false;
+        public bool Down(int key) => key is 0x11 or 0x12;
         public bool IsDesktop(PointD point) => true;
         public bool GetPointer(out PointD point) { point = new(200, 200); return true; }
         public PixelRect VirtualScreen => new(0, 0, 1920, 1080);
@@ -227,7 +227,7 @@ internal sealed partial class ManagedCanvasControl
         private readonly HashSet<Guid> markers = [];
         public OriginalWindowState Capture(NativeWindowIdentity identity)
         {
-            var bounds = Current.Entries[0].Observation.Bounds!.Value;
+            var bounds = Current.Entries.Single(entry => entry.Observation.Identity == identity).Observation.Bounds!.Value;
             return new(new(0, 1, -1, -1, -1, -1, (int)bounds.Position.X, (int)bounds.Position.Y, (int)bounds.Right, (int)bounds.Bottom),
                 new((int)bounds.Position.X, (int)bounds.Position.Y, (int)bounds.Right, (int)bounds.Bottom));
         }

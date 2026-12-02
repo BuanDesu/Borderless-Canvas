@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text.Json.Nodes;
 using BorderlessFlatWindow.Application.Discovery;
 using BorderlessFlatWindow.Application.Recovery;
@@ -14,9 +15,11 @@ internal static class StorageChecks
         var cases = new (string Name, Action Run)[]
         {
             ("Recovery file round-trips negative physical and workspace coordinates", RoundTrip),
+            ("Recovery preserves default and custom original regions, and rejects invalid region data", WindowRegions),
             ("Recovery lease prevents a concurrent manager or recovery writer", Lease),
             ("Malformed, missing and future-version recovery data is preserved and rejected", Malformed),
             ("Atomic replacement failure leaves the previous journal intact and removes its temporary", ReplaceFailure),
+            ("A brief conflicting handle permits a retry using the already flushed journal", TransientReplace),
             ("Oversized recovery files are rejected before deserialization", Oversized),
             ("Repeated atomic saves expose only complete revisions and no window titles", Revisions),
             ("Independent recovery reports malformed data with a controlled exit and preserves its original bytes", RecoveryCommandInvalidData)
@@ -47,6 +50,33 @@ internal static class StorageChecks
         using var reopened = new JsonRecoveryJournalStore(path); var actual = reopened.Load()!;
         Require(actual.SessionId == journal.SessionId && actual.Revision == journal.Revision
             && actual.Entries.SequenceEqual(journal.Entries), "Persistence changed recovery metadata.");
+    }
+    private static void WindowRegions()
+    {
+        using var store = new JsonRecoveryJournalStore(NewPath("window-regions"));
+        var legacy = Journal();
+        var original = legacy.Entries[0];
+        var bytes = new byte[48];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, 32);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(8), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(12), 16);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(24), 36);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(28), 24);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(40), 36);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(44), 24);
+        foreach (var region in new[] { new SavedWindowRegion(null), new SavedWindowRegion(Convert.ToBase64String(bytes)) })
+        {
+            var changed = legacy.WithEntries([original with { Original = original.Original with { Region = region } }]);
+            store.Save(changed);
+            Require(store.Load()!.Entries.SequenceEqual(changed.Entries), "Original region changed after reloading.");
+        }
+        var invalid = JsonNode.Parse(File.ReadAllText(store.JournalPath))!;
+        invalid["Entries"]![0]!["Region"]!["Data"] = "AQ==";
+        var corrupted = invalid.ToJsonString();
+        File.WriteAllText(store.JournalPath, corrupted);
+        Throws<InvalidDataException>(() => store.Load());
+        Require(File.ReadAllText(store.JournalPath) == corrupted, "Invalid region data changed the journal.");
     }
     private static void Lease()
     {
@@ -88,6 +118,28 @@ internal static class StorageChecks
         var path = NewPath("oversized"); using var store = new JsonRecoveryJournalStore(path);
         using (var file = new FileStream(path, FileMode.Create)) file.SetLength(8 * 1024 * 1024 + 1);
         Throws<InvalidDataException>(() => store.Load());
+    }
+    private static void TransientReplace()
+    {
+        var path = NewPath("replace-transient");
+        using var store = new JsonRecoveryJournalStore(path);
+        var prior = Journal();
+        store.Save(prior);
+        using var blocker = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        var released = Task.Run(() =>
+        {
+            var directory = Path.GetDirectoryName(path)!;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (!Directory.EnumerateFiles(directory, "*.tmp").Any() && watch.ElapsedMilliseconds < 2000) Thread.Sleep(1);
+            Require(watch.ElapsedMilliseconds < 2000, "The test writer did not create its temporary journal.");
+            Thread.Sleep(20);
+            blocker.Dispose();
+        });
+        var next = prior.WithEntries([]);
+        try { store.Save(next); }
+        finally { released.GetAwaiter().GetResult(); }
+        Require(store.Load() is { } loaded && loaded.Revision == next.Revision && loaded.Entries.Count == 0
+            && !Directory.EnumerateFiles(Path.GetDirectoryName(path)!, "*.tmp").Any(), "Retry left a partial journal or leaked its temporary file.");
     }
     private static void Revisions()
     {

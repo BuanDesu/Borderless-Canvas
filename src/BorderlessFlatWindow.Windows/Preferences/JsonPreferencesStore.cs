@@ -23,11 +23,11 @@ public sealed class JsonPreferencesStore : IPreferencesStore
         try { lease = new(FilePath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
-    public static void EnsureSeparateDataFiles(string settings, string recovery, string bookmarks)
+    public static void EnsureSeparateDataFiles(string settings, string recovery, string bookmarks, params string[] additional)
     {
-        var paths = new[] { settings, recovery, bookmarks }.Select(Path.GetFullPath).ToArray();
+        var paths = new[] { settings, recovery, bookmarks }.Concat(additional).Select(Path.GetFullPath).ToArray();
         if (paths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Length)
-            throw new ArgumentException("设置、恢复日志与工作区文件必须使用不同路径。");
+            throw new ArgumentException("设置、恢复日志、工作区与窗口组文件必须使用不同路径。");
     }
     private byte[]? Read()
     {
@@ -55,14 +55,32 @@ public sealed class JsonPreferencesStore : IPreferencesStore
             var names = document.RootElement.EnumerateObject().Select(p => p.Name).ToArray();
             if (names.Distinct(StringComparer.Ordinal).Count() != names.Length) throw new InvalidDataException("设置包含重复字段。");
             var dto = JsonSerializer.Deserialize<Dto>(bytes, Options) ?? throw new InvalidDataException("设置为空。");
-            if (dto.Version is not (1 or 2 or 3) || dto.Version >= 2 && (dto.EdgePan is null || dto.PointerSpeed is null || dto.ShortcutMenu is null)
-                || dto.Version == 3 && dto.KeyBindings is null
+            if (dto.Version is not (1 or 2 or 3 or 4 or 5 or 6) || dto.Version >= 2 && (dto.PointerSpeed is null || dto.ShortcutMenu is null)
+                || dto.Version >= 3 && dto.KeyBindings is null
+                || dto.Version >= 4 && (dto.Theme is null || !document.RootElement.GetProperty("KeyBindings").TryGetProperty("Layout", out _))
+                || dto.Version >= 5 && NewBindingNames.Any(name => !document.RootElement.GetProperty("KeyBindings").TryGetProperty(name, out _))
+                || dto.Version == 6 && !document.RootElement.GetProperty("KeyBindings").TryGetProperty(nameof(NavigationKeyBindings.OperationWheelModifiers), out _)
                 || dto.VerticalWheel is null || dto.HorizontalWheel is null || dto.TwoButtonDrag is null || dto.WheelDistance is null
                 || dto.Shortcut is null || dto.AutomaticAdmission is null || dto.FollowWallpaper is null || dto.AnimateOverview is null)
                 throw new InvalidDataException("设置版本或字段不完整。");
-            var value = new UserPreferences(new NavigationInputOptions(dto.VerticalWheel.Value, dto.HorizontalWheel.Value, dto.TwoButtonDrag.Value, dto.WheelDistance.Value, dto.EdgePan ?? true, dto.PointerSpeed ?? 1),
+            var bindings = dto.KeyBindings ?? NavigationKeyBindings.Default;
+            if (dto.Version < 4)
+            {
+                var existing = new[] { bindings.Overview, bindings.Crosshair, bindings.Touch, bindings.Pin, bindings.Home, bindings.Back };
+                var layout = new[] { NavigationKeyBindings.Default.Layout }.Concat(Enumerable.Range(0x41, 26).Select(key => new KeyChord(3, (uint)key)));
+                bindings = bindings with { Layout = layout.First(chord => !existing.Contains(chord)) };
+            }
+            if (dto.Version < 6)
+                bindings = bindings with
+                {
+                    PageLeft = MigrateDefaultPageChord(bindings, bindings.PageLeft, NavigationKeyBindings.Default.PageLeft),
+                    PageRight = MigrateDefaultPageChord(bindings, bindings.PageRight, NavigationKeyBindings.Default.PageRight),
+                    PageUp = MigrateDefaultPageChord(bindings, bindings.PageUp, NavigationKeyBindings.Default.PageUp),
+                    PageDown = MigrateDefaultPageChord(bindings, bindings.PageDown, NavigationKeyBindings.Default.PageDown),
+                };
+            var value = new UserPreferences(new NavigationInputOptions(dto.VerticalWheel.Value, dto.HorizontalWheel.Value, dto.TwoButtonDrag.Value, dto.WheelDistance.Value, dto.PointerSpeed ?? 1),
                 (ManualNavigationShortcut)dto.Shortcut.Value, dto.AutomaticAdmission.Value, dto.FollowWallpaper.Value, dto.AnimateOverview.Value, dto.ShortcutMenu ?? true)
-                { Bindings = dto.KeyBindings ?? NavigationKeyBindings.Default };
+                { Bindings = bindings, Theme = dto.Theme == 1 ? AppearanceTheme.System : (AppearanceTheme)(dto.Theme ?? 0) };
             value.Validate(); loadedValid = true; return value;
         }
         catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException)
@@ -79,8 +97,10 @@ public sealed class JsonPreferencesStore : IPreferencesStore
     {
         ObjectDisposedException.ThrowIf(disposed, this); preferences.Validate(); EnsureUnchanged();
         var navigation = preferences.Navigation;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new Dto(3, navigation.VerticalWheel, navigation.HorizontalWheel, navigation.TwoButtonDrag,
-            navigation.WheelDistance, (int)preferences.Shortcut, preferences.AutomaticAdmission, preferences.FollowWallpaper, preferences.AnimateOverview, navigation.EdgePan, navigation.PointerSpeed, preferences.ShortcutMenu, preferences.Bindings), Options);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new Dto(6, navigation.VerticalWheel, navigation.HorizontalWheel, navigation.TwoButtonDrag,
+            navigation.WheelDistance, (int)preferences.Shortcut, preferences.AutomaticAdmission, preferences.FollowWallpaper, preferences.AnimateOverview,
+            // Older v4 readers require this field when rolling back.
+            false, navigation.PointerSpeed, preferences.ShortcutMenu, preferences.Bindings, (int)preferences.Theme), Options);
         var temporary = FilePath + $".{Guid.NewGuid():N}.tmp";
         try
         {
@@ -91,6 +111,14 @@ public sealed class JsonPreferencesStore : IPreferencesStore
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
     public void Dispose() { if (disposed) return; disposed = true; lease?.Dispose(); }
+    private static readonly string[] NewBindingNames =
+        [nameof(NavigationKeyBindings.CyclePrevious), nameof(NavigationKeyBindings.CycleNext), nameof(NavigationKeyBindings.PageLeft),
+            nameof(NavigationKeyBindings.PageRight), nameof(NavigationKeyBindings.PageUp), nameof(NavigationKeyBindings.PageDown)];
+    private static KeyChord MigrateDefaultPageChord(NavigationKeyBindings bindings, KeyChord configured, KeyChord currentDefault)
+        => configured == new KeyChord(11, currentDefault.Key)
+            && !bindings.Global.Concat([bindings.Home, bindings.Back]).Contains(currentDefault)
+            ? currentDefault : configured;
     private sealed record Dto(int? Version, bool? VerticalWheel, bool? HorizontalWheel, bool? TwoButtonDrag, int? WheelDistance,
-        int? Shortcut, bool? AutomaticAdmission, bool? FollowWallpaper, bool? AnimateOverview, bool? EdgePan = null, double? PointerSpeed = null, bool? ShortcutMenu = null, NavigationKeyBindings? KeyBindings = null);
+        int? Shortcut, bool? AutomaticAdmission, bool? FollowWallpaper, bool? AnimateOverview, bool? EdgePan = null, double? PointerSpeed = null,
+        bool? ShortcutMenu = null, NavigationKeyBindings? KeyBindings = null, int? Theme = null);
 }

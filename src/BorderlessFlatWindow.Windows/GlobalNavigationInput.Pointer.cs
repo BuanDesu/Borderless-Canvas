@@ -9,7 +9,6 @@ public sealed partial class GlobalNavigationInput
 {
     private const int CrosshairId = 0x4BF5, PinId = 0x4BF6;
     private RawPointerInput? rawPointer;
-    private readonly EdgePanMotion edgeMotion = new();
     private PixelRect[] pointerScreens = [];
     private bool clipOwned, previousClipUnrestricted;
     private int crosshairButtons;
@@ -20,8 +19,8 @@ public sealed partial class GlobalNavigationInput
     private bool pendingCrosshair;
     private long crosshairMenuDeadline;
     private CursorRect previousClip, ownedClip;
-    private string pointerMessage = "正在准备边缘推进与准星模式。";
-    public string PointerMessage => Volatile.Read(ref pointerMessage) + $" · {Describe(bindings.Crosshair)} 准星 · {Describe(bindings.Touch)} 触控 · {Describe(bindings.Pin)} 便签";
+    private string pointerMessage = "正在准备准星模式。";
+    public string PointerMessage => Volatile.Read(ref pointerMessage) + $" · Ctrl+中键 / {Describe(bindings.Crosshair)} 准星 · {Describe(bindings.Touch)} 触控 · {Describe(bindings.Pin)} 便签";
     public void ToggleCrosshair(bool afterMenu = false) => Post(() =>
     {
         if (afterMenu && available && !crosshair && !pendingCrosshair && MenuActive())
@@ -47,7 +46,7 @@ public sealed partial class GlobalNavigationInput
     }
     private void InitializePointerInput()
     {
-        try { if (nativeInput) rawPointer = new(); pointerMessage = "边缘向外推进"; }
+        try { if (nativeInput) rawPointer = new(); pointerMessage = "准星相对位移已就绪"; }
         catch (Exception error) when (error is Win32Exception or InvalidOperationException)
         { pointerMessage = "相对鼠标不可用，保留滚轮和双键导航：" + error.Message; }
     }
@@ -58,45 +57,44 @@ public sealed partial class GlobalNavigationInput
     }
     private void ProcessPointerMovement(PointD delta)
     {
-        if (crosshair && delta != PointD.Zero) lastRelativeMotion = InputTime;
-        if (!available || touchEnabled || overviewOpen || MenuActive() || !GetPointer(out var pointer)) { edgeMotion.Reset(); return; }
-        if (!crosshair && (Down(1) || Down(2) || Down(4) || Down(0x11) || Down(0x12) || Down(0x5B) || Down(0x5C) || gate.HasHeldButtons)) { edgeMotion.Reset(); return; }
-        if (crosshair && (!ReadPointerClip(out var current) || !SameClip(current, ownedClip)))
+        if (!crosshair || !available || touchEnabled || overviewOpen || MenuActive() || delta == PointD.Zero) return;
+        lastRelativeMotion = InputTime;
+        if (!ReadPointerClip(out var current) || !SameClip(current, ownedClip))
         { Leave("鼠标限制已被其他应用更改，准星模式已退出。"); return; }
-        if (crosshair) edgeMotion.Reset();
-        var movement = crosshair ? PointerNavigation.CameraDelta(delta, new(pointer.X, pointer.Y), pointerScreens, gate.Options, true)
-            : edgeMotion.Observe(delta, new(pointer.X, pointer.Y), pointerScreens, gate.Options, InputTime);
-        if (movement != PointD.Zero) Queue(new(NavigationInputKind.CameraDelta, movement));
+        var movement = PointerNavigation.CrosshairDelta(delta, gate.Options);
+        Queue(new(NavigationInputKind.CameraDelta, movement, ScreenAnchor: new PointD(pointerBefore.X, pointerBefore.Y)));
     }
-    private void ToggleCrosshairCore()
+    private bool ToggleCrosshairCore(Point? middlePress = null)
     {
-        if (pendingCrosshair) { pendingCrosshair = false; Publish(gate.Active, State.Registered, State.Hotkey, "已取消等待进入准星模式。"); return; }
-        if (crosshair) { Leave("已退出准星模式，鼠标恢复自由移动。"); return; }
-        if (!available || overviewOpen || pointerScreens.Length == 0 || MenuActive())
-        { Publish(gate.Active, State.Registered, State.Hotkey, "请先开始画布并关闭总览或菜单。"); return; }
-        if (Down(1) || Down(2) || Down(4) || Down(5) || Down(6) || gate.HasHeldButtons || !GetPointer(out var currentPointer))
-        { Publish(gate.Active, State.Registered, State.Hotkey, "请先松开鼠标按键，再进入准星模式。"); return; }
+        if (pendingCrosshair) { pendingCrosshair = false; Publish(gate.Active, State.Registered, State.Hotkey, "已取消等待进入准星模式。"); return true; }
+        if (crosshair) { Leave("已退出准星模式，鼠标恢复自由移动。"); return true; }
+        if (!available || overviewOpen || pointerScreens.Length == 0 || MenuActive() || nativeInput && !NativeAllowsCanvasGesture())
+        { Publish(gate.Active, State.Registered, State.Hotkey, "请先开始画布并关闭总览或菜单。"); return false; }
+        if (Down(1) || Down(2) || (middlePress is null && Down(4)) || Down(5) || Down(6) || gate.HasHeldButtons || !GetPointer(out var currentPointer))
+        { Publish(gate.Active, State.Registered, State.Hotkey, "请先松开鼠标按键，再进入准星模式。"); return false; }
+        if (middlePress is { } pressedAt) currentPointer = pressedAt;
         var screen = pointerScreens.FirstOrDefault(bounds => currentPointer.X >= bounds.Left && currentPointer.X < bounds.Right && currentPointer.Y >= bounds.Top && currentPointer.Y < bounds.Bottom);
-        if (!screen.IsValid) return;
+        if (!screen.IsValid) return false;
         Leave("正在进入准星模式。");
-        if (clipOwned) { Publish(false, State.Registered, State.Hotkey, "鼠标限制仍待释放，请稍后再进入准星模式。"); return; }
+        if (clipOwned) { Publish(false, State.Registered, State.Hotkey, "鼠标限制仍待释放，请稍后再进入准星模式。"); return false; }
         if (!RegisterKey(EscapeId, 0x4000, 0x1B))
-        { ReleaseModeKeys(); Publish(false, State.Registered, State.Hotkey, "退出快捷键冲突，未进入准星模式。"); return; }
+        { ReleaseModeKeys(); Publish(false, State.Registered, State.Hotkey, "退出快捷键冲突，未进入准星模式。"); return false; }
         escapeRegistered = true;
-        if (!ReadPointerClip(out previousClip)) { ReleaseModeKeys(); Publish(false, State.Registered, State.Hotkey, "无法读取鼠标限制，未进入准星模式。"); return; }
+        if (!ReadPointerClip(out previousClip)) { ReleaseModeKeys(); Publish(false, State.Registered, State.Hotkey, "无法读取鼠标限制，未进入准星模式。"); return false; }
         var surface = platform.VirtualScreen;
         previousClipUnrestricted = previousClip.Left == surface.Left && previousClip.Top == surface.Top
             && previousClip.Right == surface.Right && previousClip.Bottom == surface.Bottom;
         pointerBefore = currentPointer; pointerCenter = new() { X = screen.Left + screen.Width / 2, Y = screen.Top + screen.Height / 2 };
         ownedClip = new() { Left = pointerCenter.X, Top = pointerCenter.Y, Right = pointerCenter.X + 1, Bottom = pointerCenter.Y + 1 };
-        if (!WritePointerClip(ownedClip)) { ReleaseModeKeys(); Publish(false, State.Registered, State.Hotkey, "无法限制鼠标，未进入准星模式。"); return; }
+        if (!WritePointerClip(ownedClip)) { ReleaseModeKeys(); Publish(false, State.Registered, State.Hotkey, "无法限制鼠标，未进入准星模式。"); return false; }
         clipOwned = true;
-        if (!SetPointer(pointerCenter)) { Leave("无法定位准星，已恢复鼠标。"); return; }
+        if (!SetPointer(pointerCenter)) { Leave("无法定位准星，已恢复鼠标。"); return false; }
         mode = NavigationMode.Crosshair; crosshairEntered = InputTime; lastRelativeMotion = lastLegacyMotion = 0;
         ResetPointerFeeds(screen);
         crosshairForeground = ForegroundWindow;
         gate.TryEnter(false); Volatile.Write(ref heartbeat, InputTime);
-        Publish(true, State.Registered, State.Hotkey, $"准星模式 · 相对鼠标移动镜头 · Esc / {Describe(bindings.Crosshair)} 退出");
+        Publish(true, State.Registered, State.Hotkey, $"准星模式 · 相对鼠标移动镜头 · Esc / Ctrl+中键 / {Describe(bindings.Crosshair)} 退出");
+        return true;
     }
     private bool ConsumeCrosshairButton(NavigationInputKind kind)
     {
@@ -113,6 +111,12 @@ public sealed partial class GlobalNavigationInput
         var button = message is 0x207 or 0x208 ? 4u : (input.Data >> 16) == 1 ? 5u : 6u;
         var up = message is 0x208 or 0x20C;
         if (up && pointerAuxButtons.Remove(button)) return true;
+        if (message == 0x207 && pointerAuxButtons.Contains(button)) return true;
+        if (message == 0x207 && (input.Flags & 1) == 0 && available && !overviewOpen && !touchEnabled && !MenuActive()
+            && Down(0x11) && !Down(0x12) && !Down(0x10) && !Down(0x5B) && !Down(0x5C)
+            && (!nativeInput || NativeAllowsCanvasGesture())
+            && ToggleCrosshairCore(input.Point))
+        { pointerAuxButtons.Add(button); return true; }
         if (!up && crosshair) { pointerAuxButtons.Add(button); return true; }
         return false;
     }

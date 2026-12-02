@@ -40,11 +40,12 @@ public sealed partial class GlobalNavigationInput
     }
     private void ProcessPointerSample(RawPointerSample sample)
     {
+        ObserveThrowRelease(sample);
+        ObserveOperationRelease(sample);
         if (!available || overviewOpen) return;
         if (!crosshair)
         {
-            if (sample.Absolute) { edgeMotion.Reset(); return; }
-            if (!sample.Absolute && (sample.Value == PointD.Zero || ObserveRawHookHealth())) ProcessPointerMovement(sample.Value);
+            if (!sample.Absolute && sample.Value != PointD.Zero) ObserveRawHookHealth();
             return;
         }
         if (sample.Absolute)

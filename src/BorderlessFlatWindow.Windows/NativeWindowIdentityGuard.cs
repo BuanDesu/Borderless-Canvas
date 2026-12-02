@@ -8,6 +8,14 @@ namespace BorderlessFlatWindow.Windows;
 
 public static class NativeWindowIdentityGuard
 {
+    internal static NativeWindowIdentity? Capture(nint handle)
+    {
+        NativeMethods.GetWindowThreadProcessId(handle, out var process);
+        if (process == 0 || WindowsWindowObservationSource.ReadCreationTime(process) is not { } created) return null;
+        var identity = new NativeWindowIdentity(handle, process, created);
+        return IsCurrent(identity) ? identity : null;
+    }
+
     public static bool IsCurrent(NativeWindowIdentity identity)
     {
         if (!identity.IsValid || !NativeMethods.IsWindow(identity.Handle)) return false;

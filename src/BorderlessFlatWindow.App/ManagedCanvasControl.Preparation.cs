@@ -17,27 +17,38 @@ internal sealed partial class ManagedCanvasControl
 
     private bool CanPrepareOverview => !preparationDisposed && !IsDisposed && !Disposing && IsHandleCreated && !reading && !editingArrangement && !editingSettings && !panelActionPending && !desktopTransitionPending
         && !WorkspaceRestoring && !workspaceStarting && !workspaceOperation && !preparingOverviewHost && !overviewRequested && !openingOverview && overview is null && touchNavigation is null
-        && session is { IsRunning: true, IsBusy: false, HasPending: false } && layout?.SupportsCanvas == true
+        && session is { IsRunning: true, IsBusy: false, HasPending: false, HasNativeDrag: false } && layout is not null
         && gestures?.HasGesture != true && !moreMenu.Visible
         && FindForm() is MainForm { AllowsOverviewPreparation: true } host
         && !host.OwnedForms.Any(form => form.Visible && form.Modal);
 
-    private OverviewPreparationSnapshot PreparationSnapshot(ManagedCanvasSession owner, MainForm host)
-        => new(owner, owner.Workspace.Camera, OverviewWindows(), layout!.Monitors, bookmarks.Collection.Items,
-            bookmarks.CanWrite, bookmarks.Message, ChromeTheme.Candy.Select(c => c.ToArgb()),
-            overviewAnimation.Checked, host.OverviewShowsInTaskbar);
+    private OverviewPreparationSnapshot PreparationSnapshot(ManagedCanvasSession owner, MainForm host, CanvasOverviewAtlas? openedAtlas = null)
+    {
+        var displays = layout!.Monitors.OrderByDescending(m => m == owner.ActiveDisplay).ToArray();
+        var windows = OverviewWindows().ToArray();
+        var atlas = openedAtlas ?? CreateCanvasOverviewAtlas(owner.Workspace, displays, windows);
+        var viewports = displays.Select(m => atlas?.Project(owner.Workspace.CameraFor(m).Bounds, owner.Workspace.CanvasIdFor(m))
+            ?? owner.Workspace.CameraFor(m).Bounds).ToArray();
+        return new(owner, new(viewports[0].Position, viewports[0].Size), atlas is null ? windows : windows.Select(atlas.Project), displays, bookmarks.Collection.Items,
+            bookmarks.CanWrite, bookmarks.Message, displays.SelectMany(m => { var p = DesktopColors.For(m.DeviceName); return new[] { p.Primary.ToArgb(), p.Panel.ToArgb() }; }),
+            overviewAnimation.Checked, host.OverviewShowsInTaskbar, viewports,
+            atlas is null ? null : displays.Select(m => atlas.Offset(owner.Workspace.CanvasIdFor(m))));
+    }
 
     private IOverviewPresenter CreateOverview(OverviewPreparationSnapshot snapshot)
     {
-        var display = new DisplayLayout(snapshot.Monitors); var area = display.Primary.WorkArea;
-        var viewports = snapshot.Monitors.Select(m => new RectD(snapshot.Camera.Position + m.WorkArea.Position - display.CanvasWorkArea.Position, m.WorkArea.Size)).ToArray();
+        var area = snapshot.Monitors[0].WorkArea;
+        var viewports = snapshot.Viewports.ToArray();
+        var palettes = snapshot.Monitors.Select(m => DesktopColors.For(m.DeviceName)).ToArray();
+        var primary = Array.FindIndex(snapshot.Monitors.ToArray(), m => m.IsPrimary);
         IOverviewPresenter result = OverviewRuntimeOptions.UseNative
-            ? new NativeOverviewPresenter(snapshot.Windows, snapshot.Camera, area, bookmarks, viewports, snapshot.Animate, snapshot.ShowInTaskbar)
-            : new FormOverviewPresenter(new(snapshot.Windows, snapshot.Camera, new(area.Left, area.Top, area.Width, area.Height),
-            bookmarks: bookmarks, viewports: snapshot.Monitors.Select(m => new RectD(
-                snapshot.Camera.Position + m.WorkArea.Position - display.CanvasWorkArea.Position, m.WorkArea.Size)),
-            animate: snapshot.Animate) { ShowInTaskbar = snapshot.ShowInTaskbar });
-        result.SetWorkspaceActions(WorkspaceCommands()); return result;
+            ? new NativeOverviewPresenter(snapshot.Windows, snapshot.Camera, area, bookmarks, viewports, snapshot.Animate, snapshot.ShowInTaskbar,
+                displayIdentities: snapshot.Monitors.Select(m => m.Identity).ToArray(), canvasOffsets: snapshot.CanvasOffsets, palettes: palettes, primaryViewport: primary)
+        : new FormOverviewPresenter(new(snapshot.Windows, snapshot.Camera, new(area.Left, area.Top, area.Width, area.Height),
+            bookmarks: bookmarks, viewports: viewports, animate: snapshot.Animate,
+            displayIdentities: snapshot.Monitors.Select(m => m.Identity).ToArray(), canvasOffsets: snapshot.CanvasOffsets, palettes: palettes, primaryViewport: primary) { ShowInTaskbar = snapshot.ShowInTaskbar });
+        result.SetWorkspaceActions(WorkspaceCommands(() => result.SelectedDisplayIdentity));
+        return result;
     }
 
     private void ScheduleOverviewPreparation()

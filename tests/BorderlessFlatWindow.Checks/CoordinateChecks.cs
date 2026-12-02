@@ -8,6 +8,7 @@ internal static class CoordinateChecks
     internal static IEnumerable<(string Name, Action Run)> Cases()
     {
         yield return ("Negative monitor origins and taskbar offsets round-trip at native scale", RoundTrip);
+        yield return ("Display projections use independent cameras and DPI-scaled work areas in logical units", IndependentDisplayProjection);
         yield return ("All four taskbar edges determine viewport size and physical origin", TaskbarEdges);
         yield return ("Camera pan changes physical position without changing native dimensions", Pan);
         yield return ("Projection rounds negative and positive half pixels consistently without resize jitter", Rounding);
@@ -43,6 +44,23 @@ internal static class CoordinateChecks
             Require(mapper.Camera.ViewportSize == area.Size && mapper.WorldToPhysical(PointD.Zero) == area.Position,
                 "Taskbar inset was ignored.");
         }
+    }
+
+    private static void IndependentDisplayProjection()
+    {
+        var left = new DesktopCoordinateMapper(new(-3000, 800), new(-1920, 0, 0, 1040), 96);
+        var right = new DesktopCoordinateMapper(new(5000, -2000), new(0, 30, 2400, 1470), 144);
+        var from = new PixelRect(-1720, 100, -1120, 500);
+        var worldWindow = left.PhysicalToWorld(from);
+        Require(left.Camera.ViewportSize == new SizeD(1920, 1040)
+            && right.Camera.ViewportSize == new SizeD(1600, 960)
+            && worldWindow == Rect(-2800, 900, 600, 400), "A work area ignored monitor scale or origin.");
+        var grab = left.PhysicalToWorld(new PointD(-1620, 150)) - worldWindow.Position;
+        var dropped = new RectD(right.PhysicalToWorld(new PointD(450, 330)) - grab, worldWindow.Size);
+        Require(dropped == Rect(5200, -1850, 600, 400)
+            && right.TryProjectWindow(dropped, out var physical)
+            && physical == new PixelRect(300, 255, 1200, 855)
+            && right.PhysicalToWorld(physical) == dropped, "Drop ignored destination camera or logical grab offset.");
     }
 
     private static void Pan()

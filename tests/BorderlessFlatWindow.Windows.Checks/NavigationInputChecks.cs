@@ -20,20 +20,20 @@ internal static class NavigationInputChecks
     private static void BindingTransaction()
     {
         var foreground = WindowEventListener.ForegroundWindow;
-        var keys = NavigationKeyBindings.Default with { Overview = new(7, 0x75), Crosshair = new(7, 0x76), Touch = new(7, 0x77), Pin = new(7, 0x78) };
+        var keys = NavigationKeyBindings.Default with { Overview = new(7, 0x75), Crosshair = new(7, 0x76), Touch = new(7, 0x77), Pin = new(7, 0x78), Layout = new(7, 0x7A) };
         using var input = new GlobalNavigationInput(() => { }, keyBindings: keys);
         Require(input.BindingsMessage == "快捷键已就绪。", "Fixture key profile is occupied: " + input.BindingsMessage);
         var owned = RegisterFixtureKey(0, 0x6B40, 7 | 0x4000, 0x79);
         Require(owned, "Fixture conflict chord is already occupied.");
-        var next = keys with { Overview = keys.Crosshair, Crosshair = keys.Overview, Touch = new(7, 0x79) };
+        var next = keys with { Overview = keys.Crosshair, Crosshair = keys.Overview, Pin = new(7, 0x79), OperationWheelModifiers = 6 };
         try
         {
-            Require(!input.TryChangeBindings(next, out var failure) && failure.Contains("注册失败") && input.KeyBindings == keys && input.State.Registered,
+            Require(!input.TryChangeBindings(next, out var failure) && failure.Contains("便签 Ctrl+Alt+Shift+F10 注册失败") && input.KeyBindings == keys && input.State.Registered,
                 "Partial rebind lost original bindings or hid the conflict.");
         }
         finally { if (owned) UnregisterFixtureKey(0, 0x6B40); }
         Require(input.TryChangeBindings(next, out _) && input.KeyBindings == next, "A supported chord swap could not be registered.");
-        owned = RegisterFixtureKey(0, 0x6B40, 7 | 0x4000, keys.Touch.Key);
+        owned = RegisterFixtureKey(0, 0x6B40, 7 | 0x4000, keys.Pin.Key);
         try { Require(owned && !input.State.Active && input.Drain().Count == 0 && WindowEventListener.ForegroundWindow == foreground, "Old chord leaked or binding change captured desktop input."); }
         finally { if (owned) UnregisterFixtureKey(0, 0x6B40); }
     }

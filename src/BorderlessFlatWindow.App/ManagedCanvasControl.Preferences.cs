@@ -16,10 +16,20 @@ internal sealed partial class ManagedCanvasControl
     {
         foreach (var (item, chord) in keyHints) item.ShortcutKeyDisplayString = GlobalNavigationInput.Describe(chord());
         if (overviewKeyButton is { } button) hints.SetToolTip(button, "空间总览 · Tab / " + GlobalNavigationInput.Describe(preferredBindings.Overview));
+        hints.SetToolTip(layoutButton, "开启或关闭当前区域的自动平铺");
     }
     private Control? overviewKeyButton;
     private bool applyingPreferences;
     private bool editingSettings;
+    internal void RefreshAppearance()
+    {
+        RefreshMenus();
+        InvalidateOverviewPreparation();
+        RefreshTitleStacks();
+        hud?.Invalidate();
+        operationWheel?.Invalidate();
+    }
+
     private void InitializePreferences()
     {
         ApplyPreferences();
@@ -95,9 +105,11 @@ internal sealed partial class ManagedCanvasControl
     private void SavePreferences()
     {
         if (applyingPreferences) return;
-        preferences.Update(new(inputOptions, preferredShortcut, automaticAdmission.Checked, wallpaperColors.Checked, overviewAnimation.Checked, shortcutContext.Checked) { Bindings = preferredBindings });
+        preferences.Update(new(inputOptions, preferredShortcut, automaticAdmission.Checked, wallpaperColors.Checked, overviewAnimation.Checked, shortcutContext.Checked)
+            { Bindings = preferredBindings });
         notice = preferences.Warning; InvalidateOverviewPreparation(); RefreshState();
     }
+
     private void ApplyNavigationSettings(NavigationInputOptions options, NavigationKeyBindings bindings)
     {
         gestures?.End(DateTimeOffset.UtcNow); inputOptions = options; preferredBindings = bindings;

@@ -36,7 +36,9 @@ internal sealed partial class ManagedCanvasControl
         automaticAdmission.Checked = false;
         if (wallpaperColors.Checked) wallpaperColors.PerformClick();
         if (overviewAnimation.Checked) overviewAnimation.PerformClick();
-        ApplyNavigationSettings(new(false, true, false, 330), NavigationKeyBindings.Default with { Overview = new(3, 0x4E) });
+        ApplyNavigationSettings(new(false, true, false, 330), NavigationKeyBindings.Default with { Overview = new(3, 0x4E), Layout = new(7, 0x4C) });
         if (preferences.Current != CurrentPreferencesForCheck) throw new InvalidOperationException("Preference controls did not publish their actual choices.");
     }
-    internal UserPreferences CurrentPreferencesForCheck => new(inputOptions, preferredShortcut, automaticAdmission.Checked, wallpaperColors.Checked, overviewAnimation.Checked, shortcutContext.Checked) { Bindings = preferredBindings };}
+    internal UserPreferences CurrentPreferencesForCheck => new(inputOptions, preferredShortcut, automaticAdmission.Checked, wallpaperColors.Checked, overviewAnimation.Checked, shortcutContext.Checked)
+        { Bindings = preferredBindings };
+}

@@ -13,6 +13,44 @@ internal static partial class RecoveryChecks
         check("Recovery verifies an explicit accessible placement when the original is outside every current display", () => OffscreenOriginal(false));
         check("Refused fallback preserves original evidence and marker until an exact native retry succeeds", () => OffscreenOriginal(true));
         check("A partly visible original keeps its exact placement instead of being normalized", PartlyVisibleOriginal);
+        check("Matching workspace placement cannot clear ownership while the original physical bounds differ", UnconfirmedPhysicalRecovery);
+    }
+
+    internal static void RunMixedDpiRecovery(Action<string, Action> check)
+    {
+        var displays = new DesktopDisplayCatalog().ReadDisplays();
+        var primary = displays.Primary;
+        var other = displays.Monitors.FirstOrDefault(m => m.EffectiveDpi is not null && m.EffectiveDpi != primary.EffectiveDpi);
+        if (primary.EffectiveDpi is null || other is null)
+        {
+            check("Mixed-DPI recovery needs two real displays with different scaling", () => throw new InvalidOperationException("Connect an extended mixed-DPI pair before running this check."));
+            return;
+        }
+        check($"Standalone recovery after forced exit restores the {primary.EffectiveDpi} → {other.EffectiveDpi} fixture", () => CrashRecovery(primary, other));
+        check($"Standalone recovery after forced exit restores the {other.EffectiveDpi} → {primary.EffectiveDpi} fixture", () => CrashRecovery(other, primary));
+    }
+
+    private static void UnconfirmedPhysicalRecovery()
+    {
+        using var fixture = new Fixture(); fixture.Open();
+        var port = new WindowsRecoveryWindowPort(0); var identity = Identity(fixture);
+        var captured = port.Capture(identity);
+        var physical = captured.PhysicalBounds;
+        // Model a prior work-area offset while keeping the current normal-placement coordinates.
+        var prior = captured with { PhysicalBounds = new PixelRect(physical.Left + 1, physical.Top, physical.Right + 1, physical.Bottom) };
+        var entry = new RecoveryEntry(Guid.NewGuid(), identity, prior, 56812347, true);
+        var journal = RecoveryJournal.Empty().WithEntries([entry]);
+        var path = StorageChecks.NewPath("unconfirmed-physical");
+        using (var store = new JsonRecoveryJournalStore(path)) store.Save(journal);
+        port.Mark(entry, journal.MarkerName);
+        try
+        {
+            using var recovery = new RecoverySession(new JsonRecoveryJournalStore(path), port);
+            var report = recovery.RecoverAll();
+            Require(!report.IsComplete && report.Remaining == 1 && port.Matches(entry, journal.MarkerName)
+                && recovery.Journal.Entries.Single().Original == prior, "Physical mismatch lost durable recovery evidence.");
+        }
+        finally { port.RemoveMarker(entry, journal.MarkerName); }
     }
     private static void PartlyVisibleOriginal()
     {

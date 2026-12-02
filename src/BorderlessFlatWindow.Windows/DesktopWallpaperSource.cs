@@ -23,7 +23,7 @@ public static class DesktopWallpaperSource
                     monitors.Add((id, new(new(bounds.Left, bounds.Top), new(bounds.Right - bounds.Left, bounds.Bottom - bounds.Top))));
             if (monitors.Count == 0) return null;
             var chosen = monitors.FirstOrDefault(m => m.Bounds.Position == target.Position && m.Bounds.Size == target.Size);
-            if (chosen.Id is null) chosen = monitors[0];
+            if (chosen.Id is null) return null;
             var left = monitors.Min(m => m.Bounds.Position.X); var top = monitors.Min(m => m.Bounds.Position.Y);
             var desktop = new RectD(new(left, top), new(monitors.Max(m => m.Bounds.Right) - left, monitors.Max(m => m.Bounds.Bottom) - top));
             source.GetWallpaper(chosen.Id, out var path);

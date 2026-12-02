@@ -3,22 +3,28 @@ using BorderlessFlatWindow.Application.Discovery;
 
 namespace BorderlessFlatWindow.Application.Navigation;
 
-public enum NavigationInputKind { Move, LeftDown, LeftUp, RightDown, RightUp, Wheel, HorizontalWheel, Home, Back, Overview, CycleWindow, Exit, Fault, CameraDelta, TogglePin, PanStart, PanMove, PanEnd, ToggleTouch }
-public readonly record struct NavigationInput(NavigationInputKind Kind, PointD Position, int WheelDelta = 0, bool Shift = false, nint TargetWindow = 0, NativeWindowIdentity? TargetIdentity = null, Guid TargetId = default);
+public enum NavigationInputKind
+{
+    Move, LeftDown, LeftUp, RightDown, RightUp, Wheel, HorizontalWheel, Home, Back, Overview, CycleWindow, Exit, Fault,
+    CameraDelta, TogglePin, PanStart, PanMove, PanEnd, ToggleTouch, Layout, PageLeft, PageRight, PageUp, PageDown,
+    ThrowStart, ThrowMove, ThrowEnd, ThrowCancel,
+    OperationWheelStart, OperationWheelMove, OperationWheelEnd, OperationWheelCancel,
+    SwapTargetMove, SwapTargetSelect
+}
+public readonly record struct NavigationInput(NavigationInputKind Kind, PointD Position, int WheelDelta = 0, bool Shift = false, nint TargetWindow = 0, NativeWindowIdentity? TargetIdentity = null, Guid TargetId = default, PointD? ScreenAnchor = null);
 public sealed record NavigationInputOptions
 {
-    public NavigationInputOptions(bool verticalWheel = true, bool horizontalWheel = true, bool twoButtonDrag = true, int wheelDistance = 120, bool edgePan = true, double pointerSpeed = 1)
+    public NavigationInputOptions(bool verticalWheel = true, bool horizontalWheel = true, bool twoButtonDrag = true, int wheelDistance = 120, double pointerSpeed = 1)
     {
         if (wheelDistance is < 30 or > 600) throw new ArgumentOutOfRangeException(nameof(wheelDistance));
         if (!double.IsFinite(pointerSpeed) || pointerSpeed is < .25 or > 4) throw new ArgumentOutOfRangeException(nameof(pointerSpeed));
         VerticalWheel = verticalWheel; HorizontalWheel = horizontalWheel; TwoButtonDrag = twoButtonDrag; WheelDistance = wheelDistance;
-        EdgePan = edgePan; PointerSpeed = pointerSpeed;
+        PointerSpeed = pointerSpeed;
     }
     public bool VerticalWheel { get; }
     public bool HorizontalWheel { get; }
     public bool TwoButtonDrag { get; }
     public int WheelDistance { get; }
-    public bool EdgePan { get; }
     public double PointerSpeed { get; }
 }
 

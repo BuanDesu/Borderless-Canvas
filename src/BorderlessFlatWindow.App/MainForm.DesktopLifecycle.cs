@@ -7,6 +7,8 @@ namespace BorderlessFlatWindow.App;
 internal sealed partial class MainForm
 {
     private readonly DesktopLifecycleQueue desktopChanges = new();
+    private readonly System.Windows.Forms.Timer displayRefreshRetry = new() { Interval = 250 };
+    private int displayRefreshAttempts;
     private DesktopSessionNotifications? sessionNotifications;
     private bool desktopChangeScheduled, processingDesktopChange, nativeOwnerDisabled;
     private bool desktopLifecycleStopped;
@@ -37,7 +39,7 @@ internal sealed partial class MainForm
         }
         catch (Win32Exception error)
         {
-            sessionNotificationWarning = $"会话通知未启用（{error.NativeErrorCode}）；锁屏前请先暂停画布，可重新打开面板重试。";
+            sessionNotificationWarning = $"会话或电源通知未启用（{error.NativeErrorCode}）。睡眠或锁屏前请先暂停画布，可重新打开面板重试。";
             management?.ReportEnvironmentWarning(sessionNotificationWarning);
         }
     }
@@ -68,8 +70,16 @@ internal sealed partial class MainForm
             processingDesktopChange = true;
             try
             {
-                management.Pause(work.PauseReason);
-                if (work.RequiresRefresh) { EnsureSessionNotifications(); displays.RefreshDisplays(); RefreshCatalog(); }
+                // A per-window DPI notification can just mean the panel crossed an unchanged desktop.
+                if (work.Signals.Any(signal => signal is not (DesktopLifecycleSignal.DpiChanged or DesktopLifecycleSignal.DisplayChanged)))
+                    management.Pause(work.PauseReason);
+                if (work.RequiresRefresh)
+                {
+                    EnsureSessionNotifications();
+                    if (displays.RefreshDisplays()) StopDisplayRefreshRetry();
+                    else { displayRefreshAttempts = 8; displayRefreshRetry.Start(); }
+                    RefreshCatalog();
+                }
                 appliedDesktopBatches++;
             }
             catch (Exception error) when (error is Win32Exception or InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
@@ -79,13 +89,50 @@ internal sealed partial class MainForm
                 desktopChanges.Complete(work); processingDesktopChange = false;
                 if (!IsDisposed && !Disposing)
                 {
-                    management.SetDesktopTransitionPending(desktopChanges.HasWork);
-                    if (!desktopChanges.HasWork && snapshot is not null) management.Observe(snapshot, WindowEventListener.ForegroundWindow);
-                    ScheduleDesktopChange();
+                    UpdateDesktopTransitionGate();
                 }
             }
         });
     }
+
+    private void RetryDisplayRefresh()
+    {
+        if (desktopLifecycleStopped || displayRefreshAttempts == 0 || processingDesktopChange || desktopChanges.HasWork
+            || nativeOwnerDisabled || !management.CanApplyDesktopTransition) return;
+        // Some hardware broadcasts arrive between two inconsistent native snapshots.
+        // Keep the canvas paused and the input gate closed until a stable read or bounded exhaustion.
+        processingDesktopChange = true;
+        try
+        {
+            displayRefreshAttempts--;
+            if (displays.RefreshDisplays())
+            {
+                StopDisplayRefreshRetry();
+                RefreshCatalog();
+            }
+            else if (displayRefreshAttempts <= 0) StopDisplayRefreshRetry();
+        }
+        finally
+        {
+            processingDesktopChange = false;
+            if (!IsDisposed && !Disposing) UpdateDesktopTransitionGate();
+        }
+    }
+
+    private void StopDisplayRefreshRetry()
+    {
+        displayRefreshAttempts = 0;
+        displayRefreshRetry.Stop();
+    }
+
+    private void UpdateDesktopTransitionGate()
+    {
+        var pending = desktopChanges.HasWork || displayRefreshAttempts > 0;
+        management.SetDesktopTransitionPending(pending);
+        if (!pending && snapshot is not null) management.Observe(snapshot, WindowEventListener.ForegroundWindow);
+        ScheduleDesktopChange();
+    }
+
     private void HandleDesktopMessage(ref Message message)
     {
         if (desktopLifecycleStopped) return;
@@ -101,7 +148,9 @@ internal sealed partial class MainForm
     }
     private void StopDesktopLifecycle()
     {
+        if (desktopLifecycleStopped) return;
         desktopLifecycleStopped = true; desktopHandleGeneration++; desktopChangeScheduled = false;
+        displayRefreshRetry.Dispose();
         sessionNotifications?.Dispose(); sessionNotifications = null;
     }
 }

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using BorderlessFlatWindow.Application.Discovery;
+using BorderlessFlatWindow.Core.Geometry;
 using BorderlessFlatWindow.Windows.Interop;
 
 namespace BorderlessFlatWindow.Windows;
@@ -43,7 +44,9 @@ public sealed class WindowEventListener : IDisposable
         WindowChangeKind? kind = eventId switch
         {
             3 => WindowChangeKind.Foreground,
-            0xB or 0x16 or 0x17 => WindowChangeKind.State,
+            0xA => WindowChangeKind.MoveStarted,
+            0xB => WindowChangeKind.MoveEnded,
+            0x16 or 0x17 => WindowChangeKind.State,
             0x20 => WindowChangeKind.DesktopChanged,
             0x8000 => WindowChangeKind.Created,
             0x8001 => WindowChangeKind.Destroyed,
@@ -56,9 +59,26 @@ public sealed class WindowEventListener : IDisposable
         };
         if (kind is null) return;
         // Subscribers must only enqueue hints. Never let a managed exception cross the native callback.
-        try { EventReceived?.Invoke(new(window, kind.Value)); }
+        try
+        {
+            var move = kind is WindowChangeKind.MoveStarted or WindowChangeKind.MoveEnded;
+            PointD? pointer = move && (kind == WindowChangeKind.MoveEnded || (GetAsyncKeyState(1) & 0x8000) != 0)
+                && GetPhysicalCursorPos(out var point) ? new PointD(point.X, point.Y) : null;
+            EventReceived?.Invoke(new(window, kind.Value, pointer, move ? ExpandEventTime(time) : 0));
+        }
         catch (Exception exception) { LastCallbackError = exception.Message; }
     }
+
+    private static long ExpandEventTime(uint time)
+    {
+        // Preserve generation time across asynchronous WinEvent delivery and the 32-bit tick wrap.
+        var now = Environment.TickCount64;
+        return now + unchecked((int)(time - (uint)now));
+    }
+
+    [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetPhysicalCursorPos(out NativeMethods.NativePoint point);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
 
     public void Dispose()
     {

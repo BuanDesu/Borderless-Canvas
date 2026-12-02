@@ -1,3 +1,4 @@
+using BorderlessFlatWindow.Core.Appearance;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -14,8 +15,10 @@ public sealed class SpatialOverviewScene : ElementHost
 {
     private readonly SpatialOverviewView view;
     private bool released;
-    public SpatialOverviewScene(SpatialOverviewSession model, PointD camera, SizeD viewport, RectD[] monitorOffsets, Color[] colors, bool synthetic = false)
-    { view = new(model, camera, viewport, monitorOffsets, colors, synthetic); TabStop = true; Child = view; }
+    public SpatialOverviewScene(SpatialOverviewSession model, PointD camera, SizeD viewport, RectD[] monitorOffsets, Color[] colors,
+        bool synthetic = false, bool simple = false, bool independentViewports = false, IReadOnlyList<PointD>? canvasOffsets = null,
+        IReadOnlyList<MonetPalette>? palettes = null, int primaryViewport = 0)
+    { view = new(model, camera, viewport, monitorOffsets, colors, synthetic, simple, independentViewports, canvasOffsets, palettes, primaryViewport); TabStop = true; Child = view; }
     public event Action? GeometryChanged { add => view.GeometryChanged += value; remove => view.GeometryChanged -= value; }
     public event Action? ConfirmRequested { add => view.ConfirmRequested += value; remove => view.ConfirmRequested -= value; }
     public event Action<PointD>? WorkspaceRequested { add => view.WorkspaceRequested += value; remove => view.WorkspaceRequested -= value; }
@@ -23,11 +26,14 @@ public sealed class SpatialOverviewScene : ElementHost
     public event Action<Guid, Point>? WorkspaceMenuRequested { add => view.WorkspaceMenuRequested += value; remove => view.WorkspaceMenuRequested -= value; }
     public event Action? SaveRequested { add => view.SaveRequested += value; remove => view.SaveRequested -= value; }
     public event Action? ManageRequested { add => view.ManageRequested += value; remove => view.ManageRequested -= value; }
+    public event Action? ViewportChanged { add => view.ViewportChanged += value; remove => view.ViewportChanged -= value; }
     public event Action? OptionsRequested { add => view.OptionsRequested += value; remove => view.OptionsRequested -= value; }
     public event Action? CancelRequested { add => view.CancelRequested += value; remove => view.CancelRequested -= value; }
     public event Func<Keys, bool>? Command { add => view.Command += value; remove => view.Command -= value; }
     public event Action<double>? Frame { add => view.Frame += value; remove => view.Frame -= value; }
     public double Position => view.Position;
+    public int SelectedViewport => view.SelectedViewport;
+    public void StepViewport(int delta) => view.StepViewport(delta);
     public bool HasFocusImage => view.HasFocusImage;
     public bool IsAnimating => view.IsAnimating;
     public void EnsureLayout() { if (!released) view.SetViewport(Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height), DeviceDpi / 96d); }
@@ -41,6 +47,9 @@ public sealed class SpatialOverviewScene : ElementHost
     public void SetQuery(string text) => view.SetQuery(text);
     public byte[] RenderSyntheticPng() { EnsureLayout(); return view.RenderSyntheticPng(); }
     public void SetWorkspaces(IEnumerable<SceneWorkspace> workspaces) => view.SetWorkspaces(workspaces);
+    public void SetPages(IReadOnlyList<(RectD Bounds, string Name)> pages) => view.SetPages(pages);
+    public void SetPageCells(IReadOnlyList<OverviewPageCell> pages) => view.SetPageCells(pages);
+    public void SetTiling(IReadOnlyList<RectD> tiles) => view.SetTiling(tiles);
     public void SetWallpaper(Bitmap bitmap, RectD? fraction = null) => view.SetWallpaper(bitmap, fraction);
     public IReadOnlyList<ScenePreview> PreviewLayout() => view.PreviewLayout();
     public PixelRect? FocusDestination(Guid id) => view.FocusDestination(id);

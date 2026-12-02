@@ -70,6 +70,10 @@ internal static class TouchReceiverChecks
         Require(input.TouchReceiverTransparentForCheck(), "Receiver rearmed before a delayed desktop context menu could open.");
         platform.MenuActive = true; input.TimerRoutingCheck(() => platform.TickCount += 600);
         Require(input.TouchReceiverTransparentForCheck(), "Receiver covered an active context menu.");
+        platform.Keys.UnionWith([0x11, 0x12, 0x10]);
+        input.SetApplicationWheelAvailable(true);
+        input.TimerRoutingCheck();
+        Require(input.TouchReceiverTransparentForCheck(), "The navigation chord rearmed over an active menu.");
         platform.MenuActive = false; input.TimerRoutingCheck();
         Require(!input.TouchReceiverTransparentForCheck(), "Receiver did not return after the menu closed.");
         Require(input.MouseRoutingCheck(0x20E, new(500, 500), 1), "Horizontal precision input did not resume after the context menu.");
@@ -86,10 +90,12 @@ internal static class TouchReceiverChecks
     }
     private static void QueuedWheel()
     {
-        var platform = new Platform(); using var input = new GlobalNavigationInput(() => { }, null, null, platform);
+        var platform = new Platform(); platform.Keys.UnionWith([0x11, 0x12]);
+        using var input = new GlobalNavigationInput(() => { }, null, null, platform);
+        input.SetApplicationWheelAvailable(true);
         input.ConfigureScreens([platform.VirtualScreen]); input.SetAvailable(true); input.SynchronizeRoutingCheck();
         Require(input.SetTouchNavigation(true), "Touch did not start."); input.Drain(); var handle = input.CreateHiddenTouchReceiverForCheck();
-        input.PostTouchReceiverForCheck(0x20A, -32); input.PostTouchReceiverForCheck(0x20E, 24);
+        input.PostTouchReceiverForCheck(0x20A, -32); input.PostTouchReceiverForCheck(0x20E, 24, shift: true);
         input.PostTouchReceiverForCheck(0x20A, -17, shift: true); input.SynchronizeRoutingCheck();
         var packets = input.Drain();
         Require(packets.Count == 3 && packets[0].Input.Kind == NavigationInputKind.Wheel && packets[0].Input.WheelDelta == -32
@@ -121,11 +127,13 @@ internal static class TouchReceiverChecks
     private static void WorkerBridge()
     {
         var foreground = WindowEventListener.ForegroundWindow; var platform = new Platform();
+        platform.Keys.UnionWith([0x11, 0x12]);
         using var input = new GlobalNavigationInput(() => { }, null, null, platform);
+        input.SetApplicationWheelAvailable(true);
         input.ConfigureScreens([platform.VirtualScreen]); input.SetAvailable(true); input.SynchronizeRoutingCheck();
         if (!input.SetTouchNavigation(true)) throw new InvalidOperationException("Touch fixture failed to enter.");
         input.Drain(); var handle = input.CreateHiddenTouchReceiverForCheck();
-        input.TouchReceiverMessageForCheck(0x20A, 1); input.TouchReceiverMessageForCheck(0x20E, -40);
+        input.TouchReceiverMessageForCheck(0x20A, 1); input.TouchReceiverMessageForCheck(0x20E, -40, shift: true);
         var packets = input.Drain();
         if (packets.Count != 2 || packets[0].Input.WheelDelta != 1 || packets[1].Input.WheelDelta != -40) throw new InvalidOperationException("Native direct messages failed to reach the worker queue.");
         foreach (var (down, up, key) in new[] { (0x201u, 0x202u, 1), (0x204u, 0x205u, 2), (0x207u, 0x208u, 4), (0x20Bu, 0x20Cu, 5) })

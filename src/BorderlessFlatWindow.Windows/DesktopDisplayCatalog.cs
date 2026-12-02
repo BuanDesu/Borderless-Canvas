@@ -20,9 +20,9 @@ public sealed class DesktopDisplayCatalog : IDesktopDisplayCatalog
         {
             var info = ReadInfo(handle);
             monitors.Add(new(info.DeviceName, (info.Flags & 1) != 0, ToPixels(info.Bounds),
-                ToPixels(info.WorkArea), ReadDpi(handle, info.Bounds)));
+                ToPixels(info.WorkArea), ReadDpi(handle, info.Bounds), ReadMonitorInterface(info.DeviceName)));
         }
-        // Reject an observed topology/work-area change instead of publishing mixed geometry.
+        // DPI can change without changing any monitor rectangles.
         if (!handles.Order().SequenceEqual(ReadHandles().Order()))
             throw new InvalidOperationException("Display topology changed during inspection; refresh again.");
         for (var i = 0; i < handles.Count; i++)
@@ -30,11 +30,42 @@ public sealed class DesktopDisplayCatalog : IDesktopDisplayCatalog
             var current = ReadInfo(handles[i]);
             var prior = monitors[i];
             if (current.DeviceName != prior.DeviceName || ToPixels(current.Bounds) != prior.Bounds
-                || ToPixels(current.WorkArea) != prior.WorkArea || ((current.Flags & 1) != 0) != prior.IsPrimary)
+                || ToPixels(current.WorkArea) != prior.WorkArea || ((current.Flags & 1) != 0) != prior.IsPrimary
+                || (ReadMonitorInterface(current.DeviceName) ?? current.DeviceName) != prior.Identity
+                || ReadDpi(handles[i], current.Bounds) != prior.EffectiveDpi)
                 throw new InvalidOperationException("Display layout changed during inspection; refresh again.");
         }
         return new(monitors);
     }
+
+    private static string? ReadMonitorInterface(string display)
+    {
+        string? match = null;
+        for (uint index = 0; index < 16; index++)
+        {
+            var monitor = new DisplayDevice { Size = Marshal.SizeOf<DisplayDevice>() };
+            if (!EnumDisplayDevices(display, index, ref monitor, 1)) break; // EDD_GET_DEVICE_INTERFACE_NAME
+            if ((monitor.Flags & 1) == 0 || string.IsNullOrWhiteSpace(monitor.DeviceId)) continue;
+            if (match is not null) return null; // A cloned device name is only an alias.
+            match = monitor.DeviceId;
+        }
+        return match;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DisplayDevice
+    {
+        internal int Size;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] internal string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] internal string DeviceString;
+        internal uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] internal string DeviceId;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] internal string DeviceKey;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "EnumDisplayDevicesW", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumDisplayDevices(string device, uint index, ref DisplayDevice displayDevice, uint flags);
 
     private static List<nint> ReadHandles()
     {

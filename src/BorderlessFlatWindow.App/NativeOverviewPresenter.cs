@@ -1,3 +1,4 @@
+using BorderlessFlatWindow.Core.Appearance;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -18,12 +19,16 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
     private readonly SpatialOverviewWindow surface;
     private readonly PixelRect bounds;
     private readonly BookmarkLibrary? bookmarks;
+    private readonly RectD[] viewports;
+    private readonly IReadOnlyList<PointD> canvasOffsets;
+    private readonly string[]? displayIdentities;
     private readonly bool animate, showWithoutActivation;
+    private readonly bool simple = true;
     private readonly Func<nint, IOverviewPreviewPort> createPreviewPort;
     private readonly ContextMenuStrip options = new();
     private readonly List<ContextMenuStrip> menus = [];
     private readonly ToolStripMenuItem previewOption = new("窗口预览（可能停帧）") { Checked = true, CheckOnClick = true };
-    private readonly ToolStripMenuItem viewportOption = new("显示当前视口边界") { CheckOnClick = true };
+    private readonly ToolStripMenuItem viewportOption = new("显示各屏视野边界") { CheckOnClick = true };
     private IReadOnlyDictionary<Guid, OverviewPreviewSource> sources = new Dictionary<Guid, OverviewPreviewSource>();
     private OverviewPreviewSession? previews;
     private PreviewCard[] cards = [];
@@ -60,6 +65,7 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
     public Guid? ConfirmedWorkspaceId { get; private set; }
     private WorkspaceActions? workspaceActions;
     public void SetWorkspaceActions(WorkspaceActions actions) => workspaceActions = actions;
+    public string? SelectedDisplayIdentity => displayIdentities?[view.SelectedViewport];
     internal int LivePreviewCount => previews?.ResourceCount ?? 0;
     internal double Position => progress;
     internal bool NativeBackdropAccepted => surface.NativeBackdropAccepted;
@@ -74,31 +80,40 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
 
     internal NativeOverviewPresenter(IEnumerable<CanvasWindow> windows, Camera2D camera, PixelRect bounds, BookmarkLibrary? bookmarks,
         RectD[] viewports, bool animate = true, bool showInTaskbar = false, bool showWithoutActivation = false,
-        Func<nint, IOverviewPreviewPort>? fixturePreviewPort = null)
+        Func<nint, IOverviewPreviewPort>? fixturePreviewPort = null, string[]? displayIdentities = null, IReadOnlyList<PointD>? canvasOffsets = null,
+        IReadOnlyList<MonetPalette>? palettes = null, int primaryViewport = 0)
     {
         if (fixturePreviewPort is not null && !showWithoutActivation) throw new ArgumentException("Preview instrumentation requires a synthetic fixture.", nameof(fixturePreviewPort));
         this.bounds = bounds; this.bookmarks = bookmarks; this.showWithoutActivation = showWithoutActivation;
+        this.viewports = viewports;
+        this.canvasOffsets = canvasOffsets ?? [];
+        if (displayIdentities is not null && (displayIdentities.Length != viewports.Length || viewports.Length == 0))
+            throw new ArgumentException("Monitor identities must match their overview viewports.", nameof(displayIdentities));
+        this.displayIdentities = displayIdentities;
         createPreviewPort = fixturePreviewPort ?? (handle => new DwmOverviewPreviewPort(handle));
         this.animate = animate && CompositionSurface.RenderingTier > 0 && SystemParametersInfo(0x1042, 0, out var enabled, 0) && enabled != 0;
         model = new(windows, camera, new(bounds.Width, bounds.Height));
-        view = new(model, camera.Position, camera.ViewportSize, viewports.Select(r => new RectD(r.Position - camera.Position, r.Size)).ToArray(), ChromeTheme.Candy);
+        view = new(model, camera.Position, camera.ViewportSize, viewports.Select(r => new RectD(r.Position - camera.Position, r.Size)).ToArray(),
+            ChromeTheme.Accents, simple: simple, independentViewports: displayIdentities is not null, canvasOffsets: this.canvasOffsets, palettes: palettes, primaryViewport: primaryViewport);
         surface = new(view, bounds, (handle, allowNative) =>
         {
             if (allowNative && !OverviewRuntimeOptions.ForceSolid) backdrop = NativeOverviewBackdrop.TryApply(handle);
             return backdrop.Accepted;
-        }, showInTaskbar, measureShow: OverviewRuntimeOptions.MetricsPath is not null);
+        }, showInTaskbar, measureShow: OverviewRuntimeOptions.MetricsPath is not null, icon: BrandIcon.LoadOverview());
         view.GeometryChanged += RefreshPreviews; view.Frame += Advance;
         view.ConfirmRequested += Confirm; view.CancelRequested += RequestClose; view.Command += HandleCommand;
         view.WorkspaceRequested += position => { if (!canConfirm || disposed || modalDepth > 0) return; ConfirmedCameraPosition = position; CloseNow(); };
         view.WorkspaceOpenRequested += id => { if (!canConfirm || disposed || modalDepth > 0) return; ConfirmedWorkspaceId = id; CloseNow(); };
         view.SaveRequested += SaveWorkspace; view.ManageRequested += ManageWorkspaces; view.OptionsRequested += () => ShowMenu(options, Cursor.Position, true);
         view.WorkspaceMenuRequested += WorkspaceMenu;
+        view.ViewportChanged += RefreshWorkspaces;
         surface.Shown += (_, _) => OnShown();
         surface.Activated += (_, _) => Activated?.Invoke(this, EventArgs.Empty);
         surface.Closed += (_, _) => OnClosed();
         options.Items.AddRange([previewOption, viewportOption]);
         previewOption.CheckedChanged += (_, _) => { previews?.RetryFailed(); previewsDirty = true; RefreshPreviews(); };
         viewportOption.CheckedChanged += (_, _) => view.ShowViewports(viewportOption.Checked);
+        viewportOption.Checked = simple;
         ChromeTheme.StyleMenu(options); RefreshWorkspaces();
     }
     public double PrepareHiddenHost()
@@ -107,6 +122,9 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
         var started = Stopwatch.GetTimestamp(); _ = surface.Handle; metricsDpi = surface.Dpi; surface.EnsureLayout();
         return Stopwatch.GetElapsedTime(started).TotalMilliseconds;
     }
+    public void SetPages(IReadOnlyList<(RectD Bounds, string Name)> pages) => view.SetPages(pages);
+    public void SetPageCells(IReadOnlyList<OverviewPageCell> pages) => view.SetPageCells(pages);
+    public void SetTiling(IReadOnlyList<RectD> tiles) => view.SetTiling(tiles);
     public void SetInitialSelection(Guid? selected) { if (shown) throw new InvalidOperationException("Selection must precede presentation."); if (selected is { } id) model.Select(id); view.RefreshWindows(); }
     public void SetPreviewSources(IEnumerable<OverviewPreviewSource> values)
     {
@@ -157,7 +175,7 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
         shown = true; Shown?.Invoke(this, EventArgs.Empty);
         if (!desiredOpen || disposed) { CloseNow(); return; }
         if (animate) view.Retarget(true, 220); else { progress = 1; view.Seek(1); AnimatePreviews(1); if (!showWithoutActivation) view.FocusSearch(); }
-        if (!showWithoutActivation) _ = LoadWallpaper();
+        if (!showWithoutActivation && !simple) _ = LoadWallpaper();
     }
     public void ToggleOverview(long capturedTimestamp = 0)
     {
@@ -188,6 +206,8 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
             case Keys.Control | Keys.Tab: model.Cycle(1); break;
             case Keys.Control | Keys.Shift | Keys.Tab: model.Cycle(-1); break;
             case Keys.Control | Keys.F: view.FocusSearch(true); return true;
+            case Keys.PageUp: view.StepViewport(-1); return true;
+            case Keys.PageDown: view.StepViewport(1); return true;
             case Keys.F5: previews?.RetryFailed(); previewsDirty = true; surface.EnsureLayout(); break;
             default: return false;
         }
@@ -270,13 +290,15 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
         view.SetWorkspaces(bookmarks?.Collection.Items.Select(b => new SceneWorkspace(b.Id, b.Name, b.CameraPosition, b.Layout?.Windows.Count)) ?? []);
         if (bookmarks is { CanWrite: false }) view.SetStatus(bookmarks.Message);
     }
+    private PointD SelectedCameraPosition => viewports.Length == 0 ? model.StartCamera.Position : viewports[view.SelectedViewport].Position
+        - (view.SelectedViewport < canvasOffsets.Count ? canvasOffsets[view.SelectedViewport] : PointD.Zero);
     private void SaveWorkspace()
     {
         if (bookmarks?.CanWrite != true) return;
         var name = AskName("保存窗口布局", "工作区");
         if (name is null || disposed) return;
-        if (workspaceActions is not null) RunWorkspaceAction(() => workspaceActions.Save(new WindowOwner(Handle), name, model.StartCamera.Position));
-        else bookmarks.Add(name, model.StartCamera.Position);
+        if (workspaceActions is not null) RunWorkspaceAction(() => workspaceActions.Save(new WindowOwner(Handle), name, SelectedCameraPosition));
+        else bookmarks.Add(name, SelectedCameraPosition);
         if (!disposed) RefreshWorkspaces();
     }
     private void RunWorkspaceAction(Action action) { modalDepth++; try { action(); } finally { modalDepth--; } }
@@ -284,7 +306,7 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
     {
         if (bookmarks is null) return;
         using var dialog = new Form { Text = "工作区管理", ClientSize = new(820, 580), StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false, Font = SystemFonts.MessageBoxFont, TopMost = true };
-        dialog.Controls.Add(new BookmarkControl(bookmarks, () => model.StartCamera.Position, () => false, _ => "关闭编辑器后选择总览中的工作区。", () => { }) { Dock = DockStyle.Fill });
+        dialog.Controls.Add(new BookmarkControl(bookmarks, () => SelectedCameraPosition, () => false, _ => "关闭编辑器后选择总览中的工作区。", () => { }) { Dock = DockStyle.Fill });
         ChromeTheme.Apply(dialog); ShowOwnedDialog(dialog); if (!disposed) RefreshWorkspaces();
     }
     private string? AskName(string title, string current)
@@ -306,7 +328,7 @@ internal sealed class NativeOverviewPresenter : IOverviewPresenter
         menu.Items.Add("打开并复原", null, (_, _) => { ConfirmedWorkspaceId = id; CloseNow(); });
         if (workspaceActions is not null)
         {
-            menu.Items.Add("更新布局（当前视区）", null, (_, _) => { RunWorkspaceAction(() => workspaceActions.Save(new WindowOwner(Handle), entry.Name, model.StartCamera.Position, id)); if (!disposed) RefreshWorkspaces(); });
+            menu.Items.Add("更新布局（当前视区）", null, (_, _) => { RunWorkspaceAction(() => workspaceActions.Save(new WindowOwner(Handle), entry.Name, SelectedCameraPosition, id)); if (!disposed) RefreshWorkspaces(); });
             menu.Items.Add("查看成员 / 启动项", null, (_, _) => { using var editor = workspaceActions.MemberEditor(id); ShowOwnedDialog(editor); if (!disposed) RefreshWorkspaces(); });
         }
         menu.Items.Add("重命名", null, (_, _) => { var name = AskName("重命名工作区", entry.Name); if (name is not null && !disposed) { bookmarks!.Rename(id, name); RefreshWorkspaces(); } });

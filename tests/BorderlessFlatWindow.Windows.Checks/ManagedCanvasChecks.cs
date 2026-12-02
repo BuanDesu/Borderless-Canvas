@@ -11,7 +11,7 @@ using BorderlessFlatWindow.Windows.Bookmarks;
 
 namespace BorderlessFlatWindow.Windows.Checks;
 
-internal static class ManagedCanvasChecks
+internal static partial class ManagedCanvasChecks
 {
     internal static void Run(Action<string, Action> check)
     {
@@ -25,11 +25,15 @@ internal static class ManagedCanvasChecks
         check("A late native window refusing its planned position pauses and recovers the full group", LateRefused);
         check("Native region arrangement and undo preserve other windows, camera history, foreground and recovery", Arrangement);
         check("Native refused arrangement restores the entire group and clears undo", ArrangementRefused);
+        check("Native layouts resize and undo at the current camera; pause restores pre-ownership sizes", ResizeLayout);
+        check("A native size constraint prevents publication and restores the whole layout batch", ResizeLayoutClamped);
         check("Native detachment releases only that journal entry, keeps a fixed screen position and rejoins without a jump", Detachment);
         check("Native wheel-cycle frames move the camera continuously without early activation and cancel on pause", CycleFrames);
         check("Native hide/destroy and last-window closure keep the camera running and admit a subsequent window", CloseWithoutPause);
         check("Closing the final native target before the next catalog refresh cannot turn a pending pan into a canvas pause", CloseBeforeRefresh);
         check("Incremental native minimize/restore/close events preserve an active canvas and automatic subsequent admission", MinimizedEvents);
+        check("Selecting a minimized native target restores it and retains its world geometry", RestoreMinimizedForOverview);
+        check("A maximized native target keeps its canvas bounds and rejoins after returning to ordinary state", MaximizeAndReturn);
     }
     private static void CloseBeforeRefresh()
     {
@@ -80,6 +84,43 @@ internal static class ManagedCanvasChecks
             "Automatic successor changed the camera, foreground or running state.");
     }
     [DllImport("user32.dll", EntryPoint = "ShowWindow")] private static extern bool ShowFixture(nint window, int command);
+    private static void RestoreMinimizedForOverview()
+    {
+        using var h = new Harness();
+        var before = h.Session.Workspace.Windows.ToArray();
+        ShowFixture(h.A.Handle, 7);
+        h.Tick();
+        var entry = h.Catalog.Current.Entries.Single(item => item.Observation.Handle == h.A.Handle);
+        Require(entry.Observation.IsMinimized && h.Session.IsOverviewTarget(entry), "Minimized native fixture disappeared from overview.");
+        Require(h.Session.Focus(entry.Id!.Value, DateTimeOffset.UtcNow, activate: false), h.Session.Message);
+        h.Settle();
+        Require(h.Session.IsRunning && !h.Catalog.Current.Entries.Single(item => item.Observation.Handle == h.A.Handle).Observation.IsMinimized
+            && h.Session.Workspace.Windows.SequenceEqual(before), "Native restore failed or rewrote world geometry.");
+    }
+
+    private static void MaximizeAndReturn()
+    {
+        using var h = new Harness();
+        var before = h.Session.Workspace.Windows.ToArray();
+        SetWindowLongPtr(h.A.Handle, -20, GetWindowLongPtr(h.A.Handle, -20) | 0x08000000);
+        h.A.WindowState = FormWindowState.Maximized;
+        h.Tick();
+        var entry = h.Catalog.Current.Entries.Single(item => item.Observation.Handle == h.A.Handle);
+        Require(entry.Observation.IsMaximized && !h.Session.IsOverviewTarget(entry) && h.Session.IsRunning, "Maximized fixture interrupted the canvas.");
+        var maximized = h.A.Bounds;
+        Require(h.Session.Pan(new(36, 12), DateTimeOffset.UtcNow), h.Session.Message); h.Settle();
+        Require(h.A.Bounds == maximized && h.Session.Workspace.Windows.SequenceEqual(before), "Canvas moved or rewrote the maximized window.");
+        h.A.WindowState = FormWindowState.Normal;
+        var returnedForeground = WindowEventListener.ForegroundWindow;
+        h.Tick(); h.Settle();
+        entry = h.Catalog.Current.Entries.Single(item => item.Observation.Handle == h.A.Handle);
+        var target = h.Session.IsOverviewTarget(entry);
+        var sameWorld = h.Session.Workspace.Windows.SequenceEqual(before);
+        Require(!entry.Observation.IsMaximized && target && sameWorld && WindowEventListener.ForegroundWindow == returnedForeground,
+            $"Return from maximized state failed: maximized={entry.Observation.IsMaximized}, overview target={target}, world retained={sameWorld}. {h.Session.Message}");
+    }
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern nint GetWindowLongPtr(nint window, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern nint SetWindowLongPtr(nint window, int index, nint value);
     private static void CloseWithoutPause()
     {
         using var h = new Harness(); var foreground = WindowEventListener.ForegroundWindow;
@@ -135,6 +176,7 @@ internal static class ManagedCanvasChecks
     {
         internal volatile bool BlockNext;
         internal bool RejectMoves;
+        internal int? ClampLayoutWidth;
         internal Fixture(string title, int x) { Text = title; Bounds = new(x, 180, 440, 310); StartPosition = FormStartPosition.Manual; Opacity = 0; }
         protected override bool ShowWithoutActivation => true;
         protected override void WndProc(ref Message message)
@@ -146,6 +188,15 @@ internal static class ManagedCanvasChecks
                 {
                     var position = Marshal.PtrToStructure<WindowPosition>(message.LParam);
                     position.Flags |= 2; Marshal.StructureToPtr(position, message.LParam, false);
+                }
+                if (ClampLayoutWidth is { } width)
+                {
+                    var position = Marshal.PtrToStructure<WindowPosition>(message.LParam);
+                    if ((position.Flags & 1) == 0 && position.Width == width)
+                    {
+                        position.Width += 30;
+                        Marshal.StructureToPtr(position, message.LParam, false);
+                    }
                 }
             }
             base.WndProc(ref message);
@@ -167,8 +218,8 @@ internal static class ManagedCanvasChecks
             try
             {
                 A.Show(); B.Show();
-                FixtureDesktop.PlaceOwnWindow(A.Handle); FixtureDesktop.PlaceOwnWindow(B.Handle);
-                PumpUntil(() => { Catalog.Inspect(); return Catalog.Current.AdmittedWindows.Count(window => window.Handle == A.Handle || window.Handle == B.Handle) == 2; });
+                FixtureReadiness.Wait(A.Handle);
+                FixtureReadiness.Wait(B.Handle);
                 OriginalA = A.Bounds; OriginalB = B.Bounds;
                 JournalPath = StorageChecks.NewPath("managed");
                 Session = new(() => new(new JsonRecoveryJournalStore(JournalPath), new WindowsRecoveryWindowPort(0)), new NativeWindowMotionPort(), new DesktopDisplayCatalog().ReadDisplays(), bookmarks);
@@ -221,6 +272,44 @@ internal static class ManagedCanvasChecks
         using var journal = System.Text.Json.JsonDocument.Parse(File.ReadAllText(h.JournalPath));
         Require(journal.RootElement.GetProperty("Entries").GetArrayLength() == 0, "Refused arrangement retained recovery ownership.");
         h.B.RejectMoves = false;
+    }
+    private static void ResizeLayout()
+    {
+        using var h = new Harness();
+        var monitor = new DesktopDisplayCatalog().ReadDisplays().Primary;
+        var original = h.Session.Workspace.Windows.ToArray();
+        var ids = new[] { h.A.Handle, h.B.Handle }.Select(handle => h.Catalog.Current.Entries.Single(entry => entry.Observation.Handle == handle).Id).ToArray();
+        var plan = h.Session.PreviewLayout(monitor, WindowLayoutTemplate.EqualColumns, ids)!;
+        Require(h.Session.ApplyArrangement(plan, DateTimeOffset.UtcNow) && h.Session.Workspace.Windows.SequenceEqual(original), h.Session.Message);
+        h.Settle();
+        var slots = WindowLayout.Slots(WindowLayoutTemplate.EqualColumns, monitor.WorkArea);
+        Require(h.A.Width == slots[0].Width && h.B.Width == slots[1].Width && h.A.Height == slots[0].Height
+            && h.Session.CanUndoArrangement, "Native resize did not reach both physical targets.");
+        Require(h.Session.Pan(new(40, -40), DateTimeOffset.UtcNow), h.Session.Message); h.Settle();
+        var camera = h.Session.Workspace.Camera;
+        Require(h.Session.UndoArrangement(DateTimeOffset.UtcNow), h.Session.Message); h.Settle();
+        Require(h.Session.Workspace.Windows.SequenceEqual(original) && h.Session.Workspace.Camera == camera
+            && h.A.Size == h.OriginalA.Size && h.B.Size == h.OriginalB.Size, "Undo did not restore original sizes at the panned camera.");
+        var snap = h.Session.PreviewLayout(monitor, WindowLayoutTemplate.Snap, [null, null, ids[0], null, null, null])!;
+        Require(h.Session.ApplyArrangement(snap, DateTimeOffset.UtcNow), h.Session.Message); h.Settle();
+        Require(h.A.Size != h.OriginalA.Size && h.Session.CanUndoArrangement,
+            $"Native snap did not resize. State {h.Session.Status}, A {h.A.Size}, original {h.OriginalA.Size}, target {snap.Targets[0].Bounds.Size}. {h.Session.Message}");
+        h.Session.Pause();
+        Require(h.A.Bounds == h.OriginalA && h.B.Bounds == h.OriginalB && !h.Session.CanUndoArrangement, "Pause did not restore pre-ownership bounds.");
+    }
+    private static void ResizeLayoutClamped()
+    {
+        using var h = new Harness();
+        var monitor = new DesktopDisplayCatalog().ReadDisplays().Primary;
+        var before = h.Session.Workspace.Windows.ToArray();
+        var ids = new[] { h.A.Handle, h.B.Handle }.Select(handle => h.Catalog.Current.Entries.Single(entry => entry.Observation.Handle == handle).Id).ToArray();
+        var plan = h.Session.PreviewLayout(monitor, WindowLayoutTemplate.EqualColumns, ids)!;
+        var expected = WindowLayout.Slots(WindowLayoutTemplate.EqualColumns, monitor.WorkArea)[1].Width;
+        Require(expected != h.OriginalB.Width, "Fixture needs a different target size.");
+        h.B.ClampLayoutWidth = expected;
+        Require(h.Session.ApplyArrangement(plan, DateTimeOffset.UtcNow), h.Session.Message); h.Settle();
+        Require(!h.Session.IsRunning && h.Session.Workspace.Windows.SequenceEqual(before)
+            && h.A.Bounds == h.OriginalA && h.B.Bounds == h.OriginalB, "A clamped native size did not trigger full recovery.");
     }
     private static void PanAndShell()
     {
@@ -309,6 +398,9 @@ internal static class ManagedCanvasChecks
     {
         using var h = new Harness(); h.Session.Navigate(new(10000, 0), DateTimeOffset.UtcNow); h.Settle();
         using var popup = new Fixture("BFW managed dialog", 400); popup.Show(h.A);
+        h.Tick();
+        Require(h.Session.IsRunning, "Modeless popup interrupted the canvas.");
+        h.A.Enabled = false; // Match the disabled owner of a Win32 modal dialog.
         PumpUntil(() => { h.Tick(); return !h.Session.IsRunning; });
         Require(h.A.Bounds == h.OriginalA && h.B.Bounds == h.OriginalB, "Popup owner stayed parked.");
     }

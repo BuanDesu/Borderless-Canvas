@@ -8,15 +8,16 @@ namespace BorderlessFlatWindow.App;
 internal sealed class TabPageTransition : IDisposable
 {
     private readonly TabControl tabs;
+    private readonly Func<bool> enabledByPreference;
     private CompositionSurface? cover;
     private Bitmap? from, to;
     private TabPage? requested;
     private bool committing, priming, disposed;
     internal bool IsActive { get; private set; }
     internal event Action? Finished;
-    internal TabPageTransition(TabControl tabs)
+    internal TabPageTransition(TabControl tabs, Func<bool> enabledByPreference)
     {
-        this.tabs = tabs; tabs.Selecting += Selecting; tabs.SizeChanged += GeometryChanged;
+        this.tabs = tabs; this.enabledByPreference = enabledByPreference; tabs.Selecting += Selecting; tabs.SizeChanged += GeometryChanged;
         tabs.MouseDown += TabMouseDown;
         tabs.VisibleChanged += VisibilityChanged; tabs.HandleDestroyed += GeometryChanged;
     }
@@ -27,7 +28,7 @@ internal sealed class TabPageTransition : IDisposable
     }
     private void Selecting(object? sender, TabControlCancelEventArgs e)
     {
-        if (disposed || committing || !tabs.Visible || e.TabPage is null || e.TabPage == tabs.SelectedTab
+        if (disposed || committing || !enabledByPreference() || !tabs.Visible || e.TabPage is null || e.TabPage == tabs.SelectedTab
             || CompositionSurface.RenderingTier == 0 || !SystemParametersInfo(0x1042, 0, out var enabled, 0) || enabled == 0) return;
         e.Cancel = true; requested = e.TabPage;
         if (priming) return;

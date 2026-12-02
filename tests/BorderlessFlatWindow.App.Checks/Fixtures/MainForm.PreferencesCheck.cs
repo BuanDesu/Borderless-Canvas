@@ -12,7 +12,7 @@ internal sealed partial class MainForm
         var settings = Path.Combine(directory, "settings.json"); var journal = Path.Combine(directory, "recovery.json"); var labels = Path.Combine(directory, "bookmarks.json");
         var foreground = WindowEventListener.ForegroundWindow;
         var expected = new UserPreferences(new NavigationInputOptions(false, true, false, 330), ManualNavigationShortcut.Default, false, false, false)
-            { Bindings = NavigationKeyBindings.Default with { Overview = new(3, 0x4E) } };
+            { Bindings = NavigationKeyBindings.Default with { Overview = new(3, 0x4E), Layout = new(7, 0x4C) } };
         using (var first = new MainForm(new PreviewWindowCatalog(), showWithoutActivation: true, journalPath: journal, bookmarksPath: labels, settingsPath: settings))
         {
             if (first.management.CurrentPreferencesForCheck != UserPreferences.Default || File.Exists(settings)) throw new InvalidOperationException("Fresh UI modified preferences.");

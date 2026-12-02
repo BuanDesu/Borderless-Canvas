@@ -35,6 +35,8 @@ internal sealed partial class ManagedCanvasControl
     internal void RecordWindowChange(WindowChange change)
     {
         // Called by the WinEvent subscriber: enqueue only. No catalog, COM, placement or file work here.
+        if (change.Kind is WindowChangeKind.MoveStarted or WindowChangeKind.MoveEnded && nativeDragEvents.Count < 32)
+            nativeDragEvents.Enqueue(change);
         if (change.Kind != WindowChangeKind.Destroyed || change.Handle == 0) return;
         if (admissionDestroyedHints.Count >= 2048) { admissionIdentityGap = true; return; }
         admissionDestroyedHints.Add(change.Handle);
@@ -107,7 +109,7 @@ internal sealed partial class ManagedCanvasControl
             if (!session.IsRunning) { notice = session.Message; return; }
             var selection = lastSnapshot.Entries.Where(entry => entry.Id is { } id && ids.Contains(id)).ToArray();
             if (selection.Length != ids.Count) { notice = "新窗口已经关闭或身份改变，请重新选择。"; return; }
-            session.AddWindows(selection, DateTimeOffset.UtcNow); notice = null;
+            session.AddWindows(selection, DateTimeOffset.UtcNow, preservePhysicalPosition: PreserveNewWindowPlacement(session)); notice = null;
         }
         catch (Exception exception) when (Expected(exception)) { session.Pause($"接入异常，已暂停恢复：{exception.Message}"); notice = session.Message; }
         finally { reading = false; if (!IsDisposed && !Disposing) RefreshState(); }
@@ -116,7 +118,8 @@ internal sealed partial class ManagedCanvasControl
     {
         if (WorkspaceRestoring) { admissionTimer.Stop(); return; }
         if (!automaticAdmission.Checked || session?.IsRunning != true) { admissionTimer.Stop(); return; }
-        if (reading || editingSettings || desktopTransitionPending || session.IsBusy || session.HasPending || overview is not null || openingOverview
+        if (reading || editingSettings || desktopTransitionPending || session.IsBusy || session.HasPending || session.HasNativeDrag
+            || session.HasExplicitThrow || session.HasPageTransition || OperationSelectionActive || overview is not null || openingOverview
             || gestures?.HasGesture == true || navigationState is { Crosshair: true }) return;
         admissionTimer.Stop();
         try
@@ -131,7 +134,8 @@ internal sealed partial class ManagedCanvasControl
             UpdateFixedLaunches(lastSnapshot);
             admissionTracker.Observe(lastSnapshot, session.ManagedIds.ToHashSet(), layout, now, AutomaticExclusions);
             var ready = admissionTracker.Ready(now);
-            if (ready.Count > 0) { session.AddWindows(ready, now, skipUnavailable: true); notice = null; }
+            if (ready.Count > 0 && session.AddWindows(ready, now, preservePhysicalPosition: PreserveNewWindowPlacement(session), skipUnavailable: true))
+                notice = null;
         }
         catch (Exception exception) when (Expected(exception)) { session.Pause($"自动接入异常，已暂停恢复：{exception.Message}"); notice = session.Message; }
         finally { reading = false; if (!IsDisposed && !Disposing) RefreshState(); }

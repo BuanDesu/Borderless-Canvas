@@ -1,5 +1,6 @@
 using BorderlessFlatWindow.Application.Displays;
 using BorderlessFlatWindow.Core.Canvas;
+using BorderlessFlatWindow.Core.Geometry;
 
 namespace BorderlessFlatWindow.Application.Overview;
 
@@ -8,6 +9,7 @@ public sealed class OverviewPreparationSnapshot
 {
     private readonly CanvasWindow[] windows;
     private readonly DisplayMonitor[] monitors;
+    private readonly RectD[] viewports;
     private readonly LocationBookmark[] bookmarks;
     private readonly int[] colors;
     private readonly object owner;
@@ -16,21 +18,28 @@ public sealed class OverviewPreparationSnapshot
     public Camera2D Camera { get; }
     public IReadOnlyList<CanvasWindow> Windows { get; }
     public IReadOnlyList<DisplayMonitor> Monitors { get; }
+    public IReadOnlyList<RectD> Viewports { get; }
+    public IReadOnlyList<PointD> CanvasOffsets { get; }
     public bool Animate => animate;
     public bool ShowInTaskbar => taskbar;
     public OverviewPreparationSnapshot(object owner, Camera2D camera, IEnumerable<CanvasWindow> windows,
         IEnumerable<DisplayMonitor> monitors, IEnumerable<LocationBookmark> bookmarks, bool writable,
-        string bookmarkState, IEnumerable<int> colors, bool animate, bool taskbar)
+        string bookmarkState, IEnumerable<int> colors, bool animate, bool taskbar, IEnumerable<RectD>? viewports = null,
+        IEnumerable<PointD>? canvasOffsets = null)
     {
         this.owner = owner ?? throw new ArgumentNullException(nameof(owner)); Camera = camera;
         this.windows = windows.ToArray(); this.monitors = monitors.ToArray(); this.bookmarks = bookmarks.ToArray(); this.colors = colors.ToArray();
+        this.viewports = viewports?.ToArray() ?? [camera.Bounds];
         Windows = Array.AsReadOnly(this.windows); Monitors = Array.AsReadOnly(this.monitors);
+        Viewports = Array.AsReadOnly(this.viewports);
+        CanvasOffsets = Array.AsReadOnly(canvasOffsets?.ToArray() ?? []);
         this.writable = writable; this.bookmarkState = bookmarkState; this.animate = animate; this.taskbar = taskbar;
     }
     public bool Matches(OverviewPreparationSnapshot? other) => other is not null && ReferenceEquals(owner, other.owner)
         && Camera == other.Camera && writable == other.writable && bookmarkState == other.bookmarkState
         && animate == other.animate && taskbar == other.taskbar && windows.SequenceEqual(other.windows)
-        && monitors.SequenceEqual(other.monitors) && bookmarks.SequenceEqual(other.bookmarks) && colors.SequenceEqual(other.colors);
+        && monitors.SequenceEqual(other.monitors) && viewports.SequenceEqual(other.viewports) && CanvasOffsets.SequenceEqual(other.CanvasOffsets)
+        && bookmarks.SequenceEqual(other.bookmarks) && colors.SequenceEqual(other.colors);
 }
 
 /// <summary>One unused resource. A generation rejects late preparation after take, pause or disposal.</summary>

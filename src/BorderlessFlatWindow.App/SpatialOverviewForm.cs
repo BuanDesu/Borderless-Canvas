@@ -1,5 +1,7 @@
+using BorderlessFlatWindow.Core.Appearance;
 using System.Drawing.Drawing2D;
 using BorderlessFlatWindow.Application.Overview;
+using BorderlessFlatWindow.Core;
 using BorderlessFlatWindow.Core.Canvas;
 using BorderlessFlatWindow.Core.Geometry;
 using BorderlessFlatWindow.Application.Discovery;
@@ -28,7 +30,8 @@ internal sealed partial class SpatialOverviewForm : Form
     private bool closing, refreshingPreviews;
     internal bool IsTransitioning => entering || exiting;
     internal bool WantsPresentation => desiredOpen && !closing && !IsDisposed && !Disposing;
-    internal bool RequiresDesktopSnapshot => !showWithoutActivation;
+    private readonly bool simple = true;
+    internal bool RequiresDesktopSnapshot => !showWithoutActivation && !simple;
     internal int LivePreviewCount => previews?.ResourceCount ?? 0;
     internal double IdlePreparationMilliseconds;
     internal void SetInitialSelection(Guid? selected)
@@ -54,6 +57,8 @@ internal sealed partial class SpatialOverviewForm : Form
         get => workspaceActions;
         set { workspaceActions = value; if (legacyWorkspaces is not null) legacyWorkspaces.Actions = value; }
     }
+    private readonly IReadOnlyList<string>? displayIdentities;
+    internal string? SelectedDisplayIdentity => displayIdentities?[scene?.SelectedViewport ?? 0];
     private readonly WorkspaceStrip? legacyWorkspaces;
     private WorkspaceStrip workspaces => legacyWorkspaces ?? throw new InvalidOperationException("Legacy workspace strip is synthetic-only.");
     private Bitmap? backdrop;
@@ -61,23 +66,29 @@ internal sealed partial class SpatialOverviewForm : Form
     private readonly Rectangle backdropBounds;
     private readonly ContextMenuStrip options = new();
     private readonly ToolTip hints = new();
+    private readonly Icon brandIcon = BrandIcon.Load(32);
 
     internal SpatialOverviewForm(IEnumerable<CanvasWindow> windows, Camera2D camera, Rectangle bounds, Guid? selected = null, bool showWithoutActivation = false,
-        BookmarkLibrary? bookmarks = null, IEnumerable<RectD>? viewports = null, bool animate = true, bool sceneFixture = false)
+        BookmarkLibrary? bookmarks = null, IEnumerable<RectD>? viewports = null, bool animate = true, bool sceneFixture = false,
+        IReadOnlyList<string>? displayIdentities = null, IReadOnlyList<PointD>? canvasOffsets = null,
+        IReadOnlyList<MonetPalette>? palettes = null, int primaryViewport = 0)
     {
         this.showWithoutActivation = showWithoutActivation;
         animateEntrance = animate && !showWithoutActivation;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         backdropBounds = bounds;
         model = new(windows, camera, new(1000, 700), selected);
-        Text = "BFW 空间总览"; StartPosition = FormStartPosition.Manual; FormBorderStyle = FormBorderStyle.None;
+        Text = ProductBrand.OverviewTitle; Icon = brandIcon; StartPosition = FormStartPosition.Manual; FormBorderStyle = FormBorderStyle.None;
         Bounds = bounds; ShowInTaskbar = false; KeyPreview = true;
         Font = new Font("Segoe UI", 12); BackColor = Color.FromArgb(20, 25, 35); ForeColor = Color.White;
         var monitorViewports = viewports?.ToArray() ?? [camera.Bounds];
+        if (displayIdentities is not null && (displayIdentities.Count != monitorViewports.Length || monitorViewports.Length == 0))
+            throw new ArgumentException("Monitor identities must match their overview viewports.", nameof(displayIdentities));
+        this.displayIdentities = displayIdentities;
         ConfigureOptions();
         if (!showWithoutActivation || sceneFixture)
         {
-            ChromeTheme.Apply(this); ConfigureScene(bookmarks, camera, monitorViewports); RefreshSelection(); return;
+            ChromeTheme.Apply(this); ConfigureScene(bookmarks, camera, monitorViewports, canvasOffsets, palettes, primaryViewport); RefreshSelection(); return;
         }
         legacyMap = new(model, monitorViewports) { Dock = DockStyle.Fill, PaintBackdrop = PaintScene };
         map.GeometryChanged += RefreshPreviews;
@@ -173,7 +184,7 @@ internal sealed partial class SpatialOverviewForm : Form
     }
     internal void CaptureBackdrop()
     {
-        if (showWithoutActivation) return;
+        if (showWithoutActivation || simple) return;
         if (scene is not null) { CaptureSceneBackdrop(); return; }
         var captureStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         backdrop?.Dispose(); entranceBackground?.Dispose(); focusFrame?.Dispose(); focusFrame = null;
@@ -304,7 +315,7 @@ internal sealed partial class SpatialOverviewForm : Form
         base.OnFormClosing(e);
     }
     protected override void Dispose(bool disposing)
-    { if (disposing) { closing = true; focusFrame?.Dispose(); focusFrame = null; compositionSurface?.Dispose(); compositionSurface = null; entranceBackground?.Dispose(); entranceBackground = null; entranceScene?.Dispose(); entranceScene = null; ReleasePreviews(); scene?.Dispose(); legacyMap?.Dispose(); legacyWorkspaces?.Dispose(); options.Dispose(); hints.Dispose(); confirm.Dispose(); showPreviews.Dispose(); backdrop?.Dispose(); backdrop = null; } base.Dispose(disposing); }
+    { if (disposing) { closing = true; focusFrame?.Dispose(); focusFrame = null; compositionSurface?.Dispose(); compositionSurface = null; entranceBackground?.Dispose(); entranceBackground = null; entranceScene?.Dispose(); entranceScene = null; ReleasePreviews(); scene?.Dispose(); legacyMap?.Dispose(); legacyWorkspaces?.Dispose(); options.Dispose(); hints.Dispose(); confirm.Dispose(); showPreviews.Dispose(); backdrop?.Dispose(); backdrop = null; brandIcon.Dispose(); } base.Dispose(disposing); }
     protected override bool ProcessCmdKey(ref Message message, Keys keys)
         => !OwnedForms.Any(form => form.Visible && form.Modal) && HandleCommand(keys) || base.ProcessCmdKey(ref message, keys);
     internal bool HandleCommand(Keys keys)
@@ -324,6 +335,8 @@ internal sealed partial class SpatialOverviewForm : Form
             case Keys.Control | Keys.Tab: model.Cycle(1); break;
             case Keys.Control | Keys.Shift | Keys.Tab: model.Cycle(-1); break;
             case Keys.Control | Keys.F: if (scene is not null) scene.FocusSearch(true); else { search.Focus(); search.SelectAll(); } return true;
+            case Keys.PageUp when scene is not null: scene.StepViewport(-1); return true;
+            case Keys.PageDown when scene is not null: scene.StepViewport(1); return true;
             case Keys.F5: previews?.RetryFailed(); if (scene is not null) scene.EnsureLayout(); else map.Refit(); break;
             default: return false;
         }
@@ -436,7 +449,7 @@ internal sealed partial class SpatialOverviewForm : Form
             {
                 if (VisibleRect(window.Bounds) is not { } rect || rect.Width < 2 || rect.Height < 2) continue;
                 var matched = model.IsMatch(window.Id); var selected = window.Id == model.SelectedId;
-                var color = ChromeTheme.Candy[(window.Id.GetHashCode() & int.MaxValue) % ChromeTheme.Candy.Length];
+                var color = ChromeTheme.Accents[(window.Id.GetHashCode() & int.MaxValue) % ChromeTheme.Accents.Length];
                 ChromeTheme.Glass(e.Graphics, rect, matched ? color : ChromeTheme.Muted, selected);
                 var header = HeaderHeight(rect.Width, rect.Height);
                 if (header == 0) continue;

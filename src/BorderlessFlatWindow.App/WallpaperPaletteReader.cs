@@ -92,44 +92,48 @@ internal static class WallpaperPaletteReader
         { IsBackground = true, Name = "BFW workspace wallpaper" };
         thread.SetApartmentState(ApartmentState.STA); thread.Start(); return result.Task;
     }
-    internal static Task<CandyPalette> ReadAsync(Rectangle monitor)
+    internal static Task<uint?> ReadSeedAsync(Rectangle monitor)
     {
-        var result = new TaskCompletionSource<CandyPalette>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var result = new TaskCompletionSource<uint?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
-            try { result.SetResult(Read(monitor)); }
-            catch (Exception e) when (e is not StackOverflowException) { result.TrySetResult(CandyPalette.Default); }
-        })
-        { IsBackground = true, Name = "BFW wallpaper colors" };
-        thread.SetApartmentState(ApartmentState.STA); thread.Start();
+            try { result.TrySetResult(ReadSeed(monitor)); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                or OutOfMemoryException or ExternalException or InvalidOperationException or NotSupportedException
+                or System.Security.SecurityException) { result.TrySetResult(null); }
+        }) { IsBackground = true, Name = "BFW wallpaper accent" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
         return result.Task;
     }
-    private static CandyPalette Read(Rectangle monitor)
+
+    private static uint? ReadSeed(Rectangle monitor)
     {
         var info = DesktopWallpaperSource.Read(new(monitor.Left, monitor.Top, monitor.Right, monitor.Bottom));
-        if (info is null) return CandyPalette.Default;
-        if (string.IsNullOrWhiteSpace(info.ImagePath)) return CandyPalette.FromSamples([info.Background]);
-        // Never capture application pixels for color selection. Do not fetch remote/UNC wallpaper files.
-        if (!Path.IsPathFullyQualified(info.ImagePath) || info.ImagePath.StartsWith(@"\\", StringComparison.Ordinal)) return CandyPalette.Default;
-        try
+        if (info is null || string.IsNullOrWhiteSpace(info.ImagePath) || !Path.IsPathFullyQualified(info.ImagePath)
+            || info.ImagePath.StartsWith(@"\\", StringComparison.Ordinal)) return null;
+
+        using var stream = new FileStream(info.ImagePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var image = Image.FromStream(stream, false, true);
+        if ((long)image.Width * image.Height > 64_000_000) return null;
+        using var thumbnail = new Bitmap(image, 256, 256);
+        var width = Math.Max(1, (int)Math.Round(112d * monitor.Width / Math.Max(monitor.Width, monitor.Height)));
+        var height = Math.Max(1, (int)Math.Round(112d * monitor.Height / Math.Max(monitor.Width, monitor.Height)));
+        var pixels = new uint[width * height];
+        var background = Color.FromArgb(info.Background.R, info.Background.G, info.Background.B);
+        for (var y = 0; y < height; y++)
+        for (var x = 0; x < width; x++)
         {
-            using var stream = new FileStream(info.ImagePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var image = Image.FromStream(stream, false, true);
-            if ((long)image.Width * image.Height > 64_000_000 || image.Width < 1 || image.Height < 1) return CandyPalette.Default;
-            using var thumbnail = new Bitmap(128, 128);
-            using (var g = Graphics.FromImage(thumbnail)) g.DrawImage(image, new Rectangle(0, 0, 128, 128));
-            var samples = new List<Rgb>();
-            foreach (var y in new[] { .12, .3, .5, .7, .88 }) foreach (var x in new[] { .12, .3, .5, .7, .88 })
+            var point = new PointD(monitor.Left + (x + .5) * monitor.Width / width, monitor.Top + (y + .5) * monitor.Height / height);
+            var color = background;
+            if (WallpaperSampling.ToImage(point, new(image.Width, image.Height), info.Monitor, info.Desktop, info.Placement) is { } p)
             {
-                var point = new PointD(info.Monitor.Position.X + x * info.Monitor.Size.Width, info.Monitor.Position.Y + y * info.Monitor.Size.Height);
-                var mapped = WallpaperSampling.ToImage(point, new(image.Width, image.Height), info.Monitor, info.Desktop, info.Placement);
-                if (mapped is not { } p) { samples.Add(info.Background); continue; }
-                var c = thumbnail.GetPixel(Math.Clamp((int)(p.X / image.Width * 128), 0, 127), Math.Clamp((int)(p.Y / image.Height * 128), 0, 127));
-                samples.Add(new((byte)((c.R * c.A + info.Background.R * (255 - c.A)) / 255),
-                    (byte)((c.G * c.A + info.Background.G * (255 - c.A)) / 255), (byte)((c.B * c.A + info.Background.B * (255 - c.A)) / 255)));
+                var sample = thumbnail.GetPixel(Math.Clamp((int)(p.X * thumbnail.Width / image.Width), 0, thumbnail.Width - 1),
+                    Math.Clamp((int)(p.Y * thumbnail.Height / image.Height), 0, thumbnail.Height - 1));
+                color = ChromeTheme.Mix(background, sample, sample.A / 255f);
             }
-            return CandyPalette.FromSamples(samples);
+            pixels[y * width + x] = unchecked((uint)color.ToArgb());
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or OutOfMemoryException or System.Runtime.InteropServices.ExternalException) { return CandyPalette.Default; }
+        return MonetPalette.SelectSeed(pixels);
     }
 }

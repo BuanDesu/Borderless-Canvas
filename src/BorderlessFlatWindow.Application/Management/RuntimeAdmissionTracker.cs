@@ -10,15 +10,22 @@ public sealed class RuntimeAdmissionTracker
     private readonly Dictionary<nint, NativeWindowIdentity?> baseline = [];
     private readonly Dictionary<Guid, Pending> pending = [];
     private bool includeExisting;
-    private sealed record Pending(InspectedWindow Entry, DateTimeOffset Since);
+    private long nextSequence;
+    private sealed record Pending(InspectedWindow Entry, DateTimeOffset Since, long Sequence);
     public IReadOnlyList<nint> PendingHandles => pending.Values.Select(value => value.Entry.Observation.Handle).Distinct().ToArray();
     public void Reset(WindowCatalogSnapshot snapshot, bool includeExisting = false)
     {
         this.includeExisting = includeExisting;
+        nextSequence = 0;
         pending.Clear(); baseline.Clear();
         foreach (var entry in snapshot.Entries) baseline[entry.Observation.Handle] = entry.Observation.Identity;
     }
-    public void ForgetDestroyed(nint handle) => baseline.Remove(handle);
+    public void ForgetDestroyed(nint handle)
+    {
+        baseline.Remove(handle);
+        foreach (var id in pending.Where(item => item.Value.Entry.Observation.Handle == handle).Select(item => item.Key).ToArray())
+            pending.Remove(id);
+    }
     public void Observe(WindowCatalogSnapshot snapshot, IReadOnlySet<Guid> managedIds, DisplayLayout layout, DateTimeOffset now, IReadOnlySet<NativeWindowIdentity>? excluded = null)
     {
         var eligible = snapshot.Entries.Where(entry => entry.Id is { } id && !managedIds.Contains(id)
@@ -31,12 +38,15 @@ public sealed class RuntimeAdmissionTracker
         foreach (var entry in eligible)
         {
             var id = entry.Id!.Value;
-            if (!pending.TryGetValue(id, out var before) || before.Entry.Observation.Identity != entry.Observation.Identity
-                || before.Entry.Observation.Bounds != entry.Observation.Bounds || before.Entry.Observation.Title != entry.Observation.Title)
-                pending[id] = new(entry, now);
-            else pending[id] = before with { Entry = entry };
+            if (!pending.TryGetValue(id, out var before) || before.Entry.Observation.Identity != entry.Observation.Identity)
+                pending[id] = new(entry, now, nextSequence++);
+            else pending[id] = before with
+            {
+                Entry = entry,
+                Since = before.Entry.Observation.Bounds == entry.Observation.Bounds ? before.Since : now
+            };
         }
     }
     public IReadOnlyList<InspectedWindow> Ready(DateTimeOffset now) => pending.Values.Where(value => now - value.Since >= StabilityDelay)
-        .Select(value => value.Entry).OrderBy(entry => entry.Id).ToArray();
+        .OrderBy(value => value.Sequence).Select(value => value.Entry).ToArray();
 }

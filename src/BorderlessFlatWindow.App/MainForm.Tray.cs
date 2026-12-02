@@ -1,4 +1,5 @@
 using BorderlessFlatWindow.Application.Management;
+using BorderlessFlatWindow.Core;
 
 namespace BorderlessFlatWindow.App;
 
@@ -20,9 +21,9 @@ internal sealed partial class MainForm
         if (tray is not null) return;
         trayMenu = new();
         trayState = new() { Enabled = false };
-        trayOpen = new("打开窗口画布", null, (_, _) => ShowManager());
+        trayOpen = new("打开" + ProductBrand.Name, null, (_, _) => ShowManager());
         trayOverview = new("空间总览", null, (_, _) => { if (TrayState.CanOverview) management.ShowOverview(); UpdateTrayState(); });
-        trayTouch = new("触控导航 · 两指滚动", null, (_, _) => RequestManager(ManagerTarget.TouchNavigation));
+        trayTouch = new("触控导航 · Ctrl＋Alt＋两指滚动", null, (_, _) => RequestManager(ManagerTarget.TouchNavigation));
         trayPause = new("暂停并恢复窗口", null, (_, _) => { if (TrayState.CanPause) management.Pause(); });
         trayRecovery = new("恢复中心", null, (_, _) => RequestManager(ManagerTarget.Recovery));
         trayInputStatus = new("输入状态…", null, (_, _) => RequestManager(ManagerTarget.InputStatus));
