@@ -6,7 +6,7 @@ internal static class DesktopSessionChecks
 {
     internal static void Run(Action<string, Action> check)
     {
-        check("Session notifications register only an own UI window and release idempotently", Registration);
+        check("Session and suspend/resume subscriptions register only an own UI window and release idempotently", Registration);
         check("Session notification registration rejects invalid and foreign-thread handles", InvalidOwner);
         check("Native lifecycle mapping recognizes lock/disconnect/power/display and ignores unrelated messages", Mapping);
     }
@@ -17,7 +17,7 @@ internal static class DesktopSessionChecks
         var foreground = WindowEventListener.ForegroundWindow;
         using var window = new Fixture(); window.Show();
         using var notifications = new DesktopSessionNotifications(window.Handle);
-        Require(notifications.IsRegistered, "Own window did not receive a session subscription.");
+        Require(notifications.IsRegistered, "Own window did not receive both session and power subscriptions.");
         notifications.Dispose(); notifications.Dispose();
         Require(!notifications.IsRegistered && WindowEventListener.ForegroundWindow == foreground, "Subscription disposal leaked or changed foreground.");
     }

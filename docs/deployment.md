@@ -8,6 +8,8 @@ Windows x64 便携预发行包可从[公开下载页](https://github.com/BuanDes
 
 以下命令用于在本地生成并检查试用包。维护者可在干净源码、精确提交 CI 和完整包校验通过后，用 `scripts/publish-preview.ps1 -Directory <便携目录>` 创建预发行草稿；加 `-Publish` 才公开发布。发布器核验目标仓库、版本、来源、标签和附件，不覆盖已有不同资产。正式版硬件与长期验收仍需继续。
 
+只检查发行说明时，使用 `-NotesOnly`。脚本从对应版本的变更记录和本地包校验结果生成说明，可用于工作树试用构建，不创建标签、草稿或附件。当前可下载的预发行版为 preview.6。
+
 | 模式 | 目标机器需要什么 | manifest |
 | --- | --- | --- |
 | 框架依赖版 | 已安装 .NET 10 Windows Desktop Runtime x64；仅普通 .NET Runtime 不包含桌面框架 | `frameworkDependent: true`，`requiredRuntime` 标明需求 |

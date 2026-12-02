@@ -30,6 +30,12 @@ internal static class Program
             if (performance + 1 >= args.Length) return 1;
             MainForm.MeasureNavigationPerformance(Path.GetFullPath(args[performance + 1])); return 0;
         }
+        var layoutCheck = Array.IndexOf(args, "--layout-check");
+        if (layoutCheck >= 0)
+        {
+            if (layoutCheck + 1 >= args.Length) return 1;
+            ManagedCanvasControl.CheckWindowLayouts(Path.GetFullPath(args[layoutCheck + 1])); return 0;
+        }
         var interactionCheck = Array.IndexOf(args, "--interaction-check");
         if (interactionCheck >= 0)
         {
@@ -106,6 +112,7 @@ internal static class Program
             }
             var fixture = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../artifacts/ui-smoke", Guid.NewGuid().ToString("N")));
             Directory.CreateDirectory(fixture);
+            ManagedCanvasControl.CheckWindowLayouts(Path.Combine(fixture, "layouts"));
             MainForm.CheckNavigationScheduling(Path.Combine(fixture, "navigation"));
             MainForm.CheckWorkspaceIntegration(Path.Combine(fixture, "workspaces"));
             InteractionSmokeCheck.Run(fixture);
@@ -115,10 +122,13 @@ internal static class Program
             MainForm.CheckPreferenceRestart(Path.Combine(fixture, "preferences-restart"));
             MainForm.CheckTrayRecoveryProcess(Path.Combine(fixture, "tray-recovery"));
             MainForm.CheckDesktopLifecycleDispose(Path.Combine(fixture, "desktop-dispose"));
+            MainForm.CheckTransientDisplayRead(Path.Combine(fixture, "desktop-transient"));
             MainForm.CheckEmptyLaunchStart(Path.Combine(fixture, "empty-launch"));
+            MainForm.CheckMixedDpiStart(Path.Combine(fixture, "mixed-dpi-start"));
         }
         using var form = new MainForm(smoke ? new PreviewWindowCatalog() : new DesktopWindowCatalog(), showWithoutActivation: smoke, journalPath: journalPath, bookmarksPath: bookmarkPath,
-            reviewPanel: args.Contains("--review-panel", StringComparer.Ordinal), settingsPath: settingsPath, initialFixedShortcut: fixedShortcut);
+            reviewPanel: args.Contains("--review-panel", StringComparer.Ordinal), settingsPath: settingsPath, initialFixedShortcut: fixedShortcut,
+            displayCatalog: smoke ? new FixtureDisplayCatalog() : null);
         if (smoke)
         {
             // Realize child HWNDs without making an interactive window visible.
@@ -197,13 +207,13 @@ internal static class Program
             form.PrepareRuntimePageSmoke(0);
             foreach (var warm in new[] { true, false })
             {
-                ChromeTheme.SetPalette(BorderlessFlatWindow.Core.Appearance.CandyPalette.FromSamples(warm
-                    ? [new(230, 95, 30), new(210, 80, 20), new(230, 160, 60)] : [new(20, 90, 220), new(35, 110, 210), new(75, 40, 190)]));
+                ChromeTheme.SetPalette(BorderlessFlatWindow.Core.Appearance.MonetPalette.FromSeed(warm ? 0xffc78267 : 0xff549a95, !warm));
                 ChromeTheme.Apply(form); System.Windows.Forms.Application.DoEvents();
                 using var colored = new Bitmap(form.Width, form.Height);
                 form.DrawToBitmap(colored, new Rectangle(Point.Empty, form.Size)); colored.Save(Path.Combine(output, warm ? "console-warm-smoke.png" : "console-cool-smoke.png"));
             }
-            ChromeTheme.SetPalette(BorderlessFlatWindow.Core.Appearance.CandyPalette.Default); ChromeTheme.Apply(form);
+            ChromeTheme.SetPalette(DesktopColors.At(form.Bounds));
+            ChromeTheme.Apply(form);
             TouchNavigationHost.CheckOwnedInput(output);
             using (var hud = new NavigationHud { Opacity = 0 })
             {

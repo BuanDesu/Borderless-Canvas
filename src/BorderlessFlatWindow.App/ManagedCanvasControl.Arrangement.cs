@@ -1,5 +1,6 @@
-using BorderlessFlatWindow.Core.Geometry;
-using BorderlessFlatWindow.Application.Navigation;
+using BorderlessFlatWindow.Application.Discovery;
+using BorderlessFlatWindow.Application.Displays;
+using BorderlessFlatWindow.Application.Management;
 using BorderlessFlatWindow.Windows;
 
 namespace BorderlessFlatWindow.App;
@@ -7,56 +8,56 @@ namespace BorderlessFlatWindow.App;
 internal sealed partial class ManagedCanvasControl
 {
     private bool editingArrangement;
-    private readonly ToolStripMenuItem arrangeWindows = new("平铺窗口…");
-    private readonly ToolStripMenuItem undoArrangement = new("撤销上次整理");
-    private bool CanArrange => !reading && !editingArrangement && !editingSettings && !panelActionPending && !desktopTransitionPending && !openingOverview && !overviewRequested && overview is null
-        && session is { IsRunning: true, IsBusy: false, HasPending: false };
+    private readonly ChromeButton layoutButton = new() { Text = "自动平铺", AccessibleName = "切换当前区域自动平铺" };
+    private NativeWindowIdentity? lastLayoutForeground;
+    private bool CanArrange => CanUsePanelCommands && !GlobalInputBlocked && !HasOverviewWork
+        && session is { IsRunning: true, IsBusy: false, HasPending: false, HasNativeDrag: false, HasExplicitThrow: false, HasPageTransition: false };
+
     private void InitializeArrangementMenu()
     {
         var menu = new ToolStripMenuItem("整理");
-        menu.DropDownItems.AddRange([arrangeWindows, undoArrangement]); ChromeTheme.StyleMenu(menu.DropDown); moreMenu.Items.Add(menu);
-        moreMenu.Opening += (_, _) => { arrangeWindows.Enabled = CanArrange; undoArrangement.Enabled = CanArrange && session!.CanUndoArrangement; };
-        arrangeWindows.Click += (_, _) => EditArrangement(); undoArrangement.Click += (_, _) => EditArrangement(undo: true);
+        var undo = new ToolStripMenuItem("撤销构图", null, (_, _) => UndoComposition());
+        var displays = new ToolStripMenuItem("移到相邻屏幕");
+        menu.DropDownItems.AddRange([undo, displays]);
+        foreach (var (name, direction) in new (string, DisplayDirection)[]
+        {
+            ("向左", DisplayDirection.Left), ("向右", DisplayDirection.Right),
+            ("向上", DisplayDirection.Up), ("向下", DisplayDirection.Down)
+        }) displays.DropDownItems.Add(name, null, (_, _) => MoveToAdjacentDisplay(direction));
+        ChromeTheme.StyleMenu(menu.DropDown);
+        ChromeTheme.StyleMenu(displays.DropDown);
+        moreMenu.Items.Add(menu);
+        moreMenu.Opening += (_, _) =>
+        {
+            undo.Enabled = CanArrange && (tilingUndo is { Plan: null } || session!.CanUndoArrangement);
+            displays.Visible = layout?.Monitors.Count > 1;
+            displays.Enabled = CanArrange && lastLayoutForeground is not null;
+        };
     }
-    private void EditArrangement(bool undo = false)
+
+    private void RememberLayoutForeground(WindowCatalogSnapshot snapshot, nint foreground)
     {
-        if (!CanArrange || layout is null) return;
-        var owner = session!;
+        if (session?.GetLayoutForeground(foreground) is not null
+            && snapshot.Entries.FirstOrDefault(entry => entry.Observation.Handle == foreground)?.Observation.Identity is { } identity)
+            lastLayoutForeground = identity;
+    }
+
+    private void MoveToAdjacentDisplay(DisplayDirection direction)
+    {
+        if (!CanArrange || session is not { } owner) return;
         try
         {
-            EndNavigationForEditing(); InvalidateOverviewPreparation(); editingArrangement = true; RefreshState(); reading = true;
-            owner.SuspendNavigation(true);
-            var snapshot = RefreshManagedSnapshot(owner); owner.Observe(snapshot, WindowEventListener.ForegroundWindow, DateTimeOffset.UtcNow);
-            if (!owner.IsRunning || owner.HasPending) { notice = owner.Message; return; }
-            if (undo)
-            {
-                owner.SuspendNavigation(false); owner.UndoArrangement(DateTimeOffset.UtcNow); notice = owner.Message; return;
-            }
-            var source = owner.Workspace.Windows;
-            var viewports = layout.Monitors.Select(m => new RectD(owner.Workspace.Camera.Position + m.WorkArea.Position - layout.CanvasWorkArea.Position, m.WorkArea.Size)).ToArray();
-            var region = new RectD(owner.Workspace.Camera.Position + layout.Primary.WorkArea.Position - layout.CanvasWorkArea.Position, layout.Primary.WorkArea.Size);
-            using var dialog = new CanvasArrangementDialog(source, region, viewports);
-            if (dialog.ShowFor(this) != DialogResult.OK) return;
-            if (!ReferenceEquals(owner, session) || !owner.IsRunning || source.Count != owner.Workspace.Windows.Count
-                || source.Any(w => !owner.Workspace.Windows.Any(current => current.Id == w.Id && current.Bounds == w.Bounds)))
-            { notice = "窗口布局已经改变，请重新预览整理。"; return; }
-            var plan = owner.PreviewArrangement(dialog.SelectedIds, region);
-            if (plan is null) { notice = owner.Message; return; }
-            // The modal preview never moves windows. Revalidate all managed sources before committing its frozen plan.
-            snapshot = RefreshManagedSnapshot(owner); owner.Observe(snapshot, WindowEventListener.ForegroundWindow, DateTimeOffset.UtcNow);
-            owner.SuspendNavigation(false);
-            owner.ApplyArrangement(plan, DateTimeOffset.UtcNow); notice = owner.Message;
+            EndNavigationForEditing();
+            reading = true;
+            owner.Observe(RefreshManagedSnapshot(owner), WindowEventListener.ForegroundWindow, DateTimeOffset.UtcNow);
+            if (!owner.IsRunning || owner.HasPending || desktopTransitionPending) return;
+            if (lastLayoutForeground is not { } identity || owner.GetLayoutForeground(identity.Handle, identity) is not { } current)
+            { notice = "请先选择一个可移动的受管普通窗口。"; return; }
+            if (owner.PreviewDisplayMove(current.Id, direction) is not { } plan)
+            { notice = owner.Message; return; }
+            ApplyTreeEdit(PreviewTransfer(owner, plan, current.Id));
         }
-        catch (Exception error) when (Expected(error)) { owner.Pause($"整理未完成，已暂停恢复：{error.Message}"); notice = owner.Message; }
-        finally
-        {
-            owner.SuspendNavigation(false); reading = false; editingArrangement = false;
-            // Navigation queued before editing is superseded; faults still require recovery.
-            if (!IsDisposed && !Disposing)
-            {
-                if (globalInput?.Drain().Any(e => e.Input.Kind == NavigationInputKind.Fault) == true) owner.Pause("编辑期间导航异常，已暂停恢复。");
-                RefreshState();
-            }
-        }
+        catch (Exception error) when (Expected(error)) { owner.Pause($"移窗未完成，已暂停恢复：{error.Message}"); notice = owner.Message; }
+        finally { reading = false; if (!IsDisposed && !Disposing) RefreshState(); }
     }
 }

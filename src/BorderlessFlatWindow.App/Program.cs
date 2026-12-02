@@ -1,6 +1,7 @@
 using BorderlessFlatWindow.Application.Overview;
 using BorderlessFlatWindow.Application.Startup;
 using BorderlessFlatWindow.Windows;
+using BorderlessFlatWindow.Windows.WindowGroups;
 
 namespace BorderlessFlatWindow.App;
 
@@ -35,14 +36,16 @@ internal static class Program
         FrostedBackdrop.DirectReadback = options.Has("--direct-readback");
         if (options.Value("--motion-metrics") is { } metrics) SpatialOverviewForm.MotionMetricsPath = Path.GetFullPath(metrics);
         var journal = options.Value("--journal"); var bookmarks = options.Value("--bookmarks"); var settings = options.Value("--settings");
+        var groups = options.Value("--window-groups");
         try { BorderlessFlatWindow.Windows.Preferences.JsonPreferencesStore.EnsureSeparateDataFiles(
             settings ?? BorderlessFlatWindow.Windows.Preferences.JsonPreferencesStore.DefaultPath,
             journal ?? BorderlessFlatWindow.Windows.Recovery.JsonRecoveryJournalStore.DefaultPath,
-            bookmarks ?? BorderlessFlatWindow.Windows.Bookmarks.JsonBookmarkStore.DefaultPath); }
+            bookmarks ?? BorderlessFlatWindow.Windows.Bookmarks.JsonBookmarkStore.DefaultPath, groups ?? JsonWindowGroupStore.DefaultPath,
+            BorderlessFlatWindow.Windows.Preferences.JsonTilingStore.PathForSettings(settings)); }
         catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
         { Console.Error.WriteLine("本地数据路径无效或重复。"); return 1; }
         using var form = new MainForm(new DesktopWindowCatalog(), journalPath: journal, bookmarksPath: bookmarks,
-            reviewPanel: options.Has("--review-panel"), settingsPath: settings, initialFixedShortcut: fixedShortcut);
+            reviewPanel: options.Has("--review-panel"), settingsPath: settings, initialFixedShortcut: fixedShortcut, windowGroupsPath: groups);
         System.Windows.Forms.Application.Run(form);
         return 0;
     }

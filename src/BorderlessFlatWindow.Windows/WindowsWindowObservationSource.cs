@@ -60,7 +60,9 @@ internal sealed class WindowsWindowObservationSource : IWindowObservationSource
             Handle = handle, ProcessId = processId, ProcessCreationFileTime = stillSame ? created : null,
             Title = title.ToString(), ClassName = className.ToString(), Bounds = bounds, OwnerHandle = owner,
             IsAlive = stillSame, MetadataAvailable = hasClass && hasStyle && hasExtendedStyle && hasBounds,
-            IsVisible = visible, IsChildWindow = (style & 0x40000000L) != 0,
+            IsVisible = visible, IsEnabled = hasStyle ? (style & 0x08000000L) == 0 : null,
+            HasCaption = hasStyle ? (style & 0x00C00000L) == 0x00C00000L : null,
+            IsChildWindow = (style & 0x40000000L) != 0,
             IsToolWindow = (extendedStyle & 0x80) != 0, IsMinimized = minimized,
             IsMaximized = NativeMethods.IsZoomed(handle), IsTopMost = (extendedStyle & 8) != 0,
             IsCloaked = cloaked, IsOnCurrentDesktop = currentDesktop

@@ -3,8 +3,9 @@ namespace BorderlessFlatWindow.Application.Startup;
 /// <summary>Production commands are explicit; laboratory commands cannot accidentally start a canvas.</summary>
 public sealed class LaunchArguments
 {
-    private static readonly HashSet<string> Flags = ["--native-overview", "--native-overview-solid", "--form-overview", "--direct-readback", "--review-panel", "--runtime-check"];
-    private static readonly HashSet<string> Values = ["--journal", "--bookmarks", "--settings", "--motion-metrics", "--launch-fixed-shortcut"];
+    // Earlier preview.7 packages required --trial-display-move. Accept those launch commands after enabling the menu by default.
+    private static readonly HashSet<string> Flags = ["--native-overview", "--native-overview-solid", "--form-overview", "--direct-readback", "--review-panel", "--runtime-check", "--trial-display-move", "--trial-mixed-dpi"];
+    private static readonly HashSet<string> Values = ["--journal", "--bookmarks", "--settings", "--window-groups", "--motion-metrics", "--launch-fixed-shortcut"];
     private readonly Dictionary<string, string?> options = new(StringComparer.Ordinal);
     public bool Has(string name) => options.ContainsKey(name);
     public string? Value(string name) => options.GetValueOrDefault(name);

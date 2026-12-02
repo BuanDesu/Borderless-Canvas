@@ -1,4 +1,7 @@
 using System.ComponentModel;
+using BorderlessFlatWindow.Application.Management;
+using BorderlessFlatWindow.Windows.WindowGroups;
+using BorderlessFlatWindow.Core;
 using BorderlessFlatWindow.Application;
 using BorderlessFlatWindow.Application.Discovery;
 using BorderlessFlatWindow.Application.Ports;
@@ -40,7 +43,7 @@ internal sealed partial class MainForm : Form
     private readonly List<TabPageTransition> pageTransitions = [];
     private NotifyIcon? tray;
     private readonly Icon brandIcon = BrandIcon.Load(32);
-    private readonly Icon trayIcon = BrandIcon.Load(Math.Max(16, SystemInformation.SmallIconSize.Width));
+    private readonly Icon trayIcon = BrandIcon.LoadTray(Math.Max(16, SystemInformation.SmallIconSize.Width));
     private ContextMenuStrip? trayMenu;
     private bool exitRequested;
     private readonly DisplayDiagnosticsControl displays;
@@ -57,16 +60,20 @@ internal sealed partial class MainForm : Form
         FullRowSelect = true
     };
 
-    internal MainForm(ITrackedDesktopWindowCatalog catalog, bool showWithoutActivation = false, string? journalPath = null, string? bookmarksPath = null, bool reviewPanel = false, string? settingsPath = null, string? initialFixedShortcut = null)
+    internal MainForm(ITrackedDesktopWindowCatalog catalog, bool showWithoutActivation = false, string? journalPath = null, string? bookmarksPath = null,
+        bool reviewPanel = false, string? settingsPath = null, string? initialFixedShortcut = null, string? windowGroupsPath = null,
+        IDesktopDisplayCatalog? displayCatalog = null)
     {
         this.initialFixedShortcut = initialFixedShortcut;
         this.reviewPanel = reviewPanel;
         this.catalog = catalog;
         this.showWithoutActivation = showWithoutActivation;
-        if (!showWithoutActivation || settingsPath is not null)
+        var tilingPath = showWithoutActivation && settingsPath is null ? null : JsonTilingStore.PathForSettings(settingsPath);
+        if (!showWithoutActivation || settingsPath is not null || windowGroupsPath is not null)
             JsonPreferencesStore.EnsureSeparateDataFiles(settingsPath ?? JsonPreferencesStore.DefaultPath,
-                journalPath ?? BorderlessFlatWindow.Windows.Recovery.JsonRecoveryJournalStore.DefaultPath, bookmarksPath ?? JsonBookmarkStore.DefaultPath);
-        Text = "Borderless Flat Window · 无限桌面";
+                journalPath ?? BorderlessFlatWindow.Windows.Recovery.JsonRecoveryJournalStore.DefaultPath, bookmarksPath ?? JsonBookmarkStore.DefaultPath,
+                windowGroupsPath ?? JsonWindowGroupStore.DefaultPath, tilingPath ?? JsonTilingStore.DefaultPath);
+        Text = ProductBrand.Name;
         ClientSize = showWithoutActivation ? new Size(1100, 740) : new Size(432, 700);
         MinimumSize = showWithoutActivation ? new Size(800, 560) : new Size(360, 540);
         StartPosition = FormStartPosition.CenterScreen;
@@ -89,23 +96,26 @@ internal sealed partial class MainForm : Form
 
         preferences = new(() => showWithoutActivation && settingsPath is null ? new EphemeralPreferencesStore() : new JsonPreferencesStore(settingsPath ?? JsonPreferencesStore.DefaultPath));
         startupSettingsValid = preferences.Reload(); followWallpaper = preferences.Current.FollowWallpaper;
+        DesktopColors.Publish(new Dictionary<string, uint?>());
+        ChromeTheme.SetPalette(DesktopColors.At(Bounds));
         bookmarks = new(() => new JsonBookmarkStore(bookmarksPath ?? JsonBookmarkStore.DefaultPath)); bookmarks.Reload();
-        management = new(catalog, journalPath, bookmarks, preferences) { Dock = DockStyle.Fill };
+        management = new(catalog, journalPath, bookmarks, preferences, tilingPath,
+            showWithoutActivation ? windowGroupsPath : windowGroupsPath ?? JsonWindowGroupStore.DefaultPath) { Dock = DockStyle.Fill };
         management.DisplayRecheckRequested += () => QueueDesktopChange(BorderlessFlatWindow.Application.Management.DesktopLifecycleSignal.DisplayChanged);
         bookmarkControl = new(bookmarks, () => management.BookmarkPosition, () => management.CanJumpToBookmark,
             management.GoToBookmark, management.EndNavigationForEditing)
         { Dock = DockStyle.Fill };
         management.StatusChanged += UpdateCameraStatus;
         management.StatusChanged += bookmarkControl.RefreshNavigationState;
-        management.WallpaperColorsChanged += enabled => { followWallpaper = enabled; _ = RefreshPaletteAsync(); };
-        management.WallpaperRefreshRequested += () => { WallpaperPaletteReader.PreloadPreview(invalidate: true); _ = RefreshPaletteAsync(); };
+        management.WallpaperColorsChanged += enabled => { followWallpaper = enabled; QueuePaletteRefresh(sample: true); };
+        management.WallpaperRefreshRequested += () => QueuePaletteRefresh(sample: true);
         management.ShortcutMenuChanged += ApplyShortcutMenu;
         tabs.SelectedIndexChanged += (_, _) =>
         {
             if (tabs.SelectedIndex == 6) { management.EndNavigationForEditing(); bookmarkControl.RefreshNavigationState(); }
             UpdateCameraStatus();
         };
-        var managementTab = new TabPage("窗口画布");
+        var managementTab = new TabPage("桌面管理");
         managementTab.Controls.Add(management);
         tabs.TabPages.Add(managementTab);
 
@@ -114,10 +124,13 @@ internal sealed partial class MainForm : Form
         tabs.TabPages.Add(canvasTab);
         tabs.TabPages.Add(catalogTab);
         var displayTab = new TabPage("显示器与坐标（只读）");
-        displays = new(new BorderlessFlatWindow.Windows.DesktopDisplayCatalog(), layout =>
+        displays = new(displayCatalog ?? new DesktopDisplayCatalog(), layout =>
         {
             workspace.SetViewportSize(layout.CanvasWorkArea.Size);
             management.SetDisplay(layout);
+            monitorDpi = layout.Monitors.ToDictionary(m => m.DeviceName, m => m.EffectiveDpi ?? (uint)DeviceDpi, StringComparer.OrdinalIgnoreCase);
+            var displayKey = string.Join(";", layout.Monitors.Select(m => $"{m.Identity}/{m.DeviceName}/{m.Bounds}/{m.EffectiveDpi}"));
+            if (paletteLayout != displayKey) { paletteLayout = displayKey; QueuePaletteRefresh(sample: true); }
             liveWorkspace.SetViewportSize(layout.CanvasWorkArea.Size);
             spatial.WorkArea = layout.CanvasWorkArea;
             if (snapshot is not null) UpdateLiveMap();
@@ -126,6 +139,7 @@ internal sealed partial class MainForm : Form
         })
         { Dock = DockStyle.Fill };
         displays.ReadFailed += management.InvalidateDisplay;
+        displayRefreshRetry.Tick += (_, _) => RetryDisplayRefresh();
         displayTab.Controls.Add(displays);
         tabs.TabPages.Add(displayTab);
         var liveTab = new TabPage("真实空间地图（只读）");
@@ -214,8 +228,9 @@ internal sealed partial class MainForm : Form
         ChromeTheme.Apply(this);
         if (!showWithoutActivation)
         {
-            pageTransitions.Add(new(tabs));
-            foreach (var nested in tabs.TabPages.Cast<TabPage>().SelectMany(page => page.Controls.OfType<TabControl>())) pageTransitions.Add(new(nested));
+            pageTransitions.Add(new(tabs, () => preferences.Current.AnimateOverview));
+            foreach (var nested in tabs.TabPages.Cast<TabPage>().SelectMany(page => page.Controls.OfType<TabControl>()))
+                pageTransitions.Add(new(nested, () => preferences.Current.AnimateOverview));
             foreach (var transition in pageTransitions) transition.Finished += ApplyDeferredPalette;
         }
         if (!showWithoutActivation) ConfigurePopup(intro);
@@ -372,6 +387,8 @@ internal sealed partial class MainForm : Form
     {
         base.WndProc(ref message);
         if (management is not null && IsHandleCreated && !IsDisposed) HandleDesktopMessage(ref message);
+        if (message.Msg == 0x031E && popupServices && !IsDisposed && !Disposing)
+            RefreshPopupBackdrop(); // WM_DWMCOMPOSITIONCHANGED
     }
 
     private IReadOnlyList<InspectedWindow>? presentedCatalogEntries;

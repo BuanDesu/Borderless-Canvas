@@ -1,9 +1,10 @@
 using BorderlessFlatWindow.Application.Ports;
+using BorderlessFlatWindow.Core.Geometry;
 
 namespace BorderlessFlatWindow.Application.Discovery;
 
-public enum WindowChangeKind { Created, Destroyed, Shown, Hidden, Location, Name, State, Foreground, DesktopChanged }
-public readonly record struct WindowChange(nint Handle, WindowChangeKind Kind);
+public enum WindowChangeKind { Created, Destroyed, Shown, Hidden, Location, Name, State, Foreground, DesktopChanged, MoveStarted, MoveEnded }
+public readonly record struct WindowChange(nint Handle, WindowChangeKind Kind, PointD? Pointer = null, long EventTime = 0);
 
 /// <summary>UI-thread buffer. Notifications are hints: reread current state, never replay stale rectangles.</summary>
 public sealed class WindowEventBuffer

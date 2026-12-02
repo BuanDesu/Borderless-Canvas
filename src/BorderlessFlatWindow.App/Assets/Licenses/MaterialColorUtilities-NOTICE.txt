@@ -1,0 +1,9 @@
+Material Color Utilities
+Copyright Google LLC and project contributors. Licensed under Apache-2.0.
+
+The C# Celebi quantizer and HCT implementation are from
+https://github.com/albi005/MaterialColorUtilities
+revision 3bb6ff74dfb0c689906446f0ee8d0a359be4b2cf.
+The single-seed Score and standard-contrast Tonal Spot primary roles in
+MonetPalette are adapted from @material/material-color-utilities 0.3.0.
+https://github.com/material-foundation/material-color-utilities

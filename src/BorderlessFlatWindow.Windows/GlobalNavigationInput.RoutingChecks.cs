@@ -1,3 +1,4 @@
+using BorderlessFlatWindow.Application.Navigation;
 using BorderlessFlatWindow.Core.Geometry;
 
 namespace BorderlessFlatWindow.Windows;
@@ -12,6 +13,14 @@ public sealed partial class GlobalNavigationInput
         => RoutingCheck(() => { before?.Invoke(); return RouteMouse(message, new() { Point = new() { X = (int)position.X, Y = (int)position.Y }, Data = unchecked((uint)(wheel << 16)) }); });
     internal bool KeyRoutingCheck(uint key, bool up = false, Action? before = null)
         => RoutingCheck(() => { before?.Invoke(); return RouteKeyboard(up ? 0x101u : 0x100u, key); });
+    internal bool CanvasHotkeyRoutingCheck(NavigationInputKind kind, bool previous = false) => RoutingCheck(() => RouteCanvasHotkey(kind switch
+    {
+        NavigationInputKind.PageLeft => PageLeftId, NavigationInputKind.PageRight => PageRightId,
+        NavigationInputKind.PageUp => PageUpId, NavigationInputKind.PageDown => PageDownId,
+        NavigationInputKind.CycleWindow => previous ? CyclePreviousId : CycleNextId,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    }));
+    internal int ShortThrowClicksForCheck() => RoutingCheck(() => routingShortThrowClicks);
     internal void RelativeRoutingCheck(PointD delta, Action? before = null)
         => RoutingCheck(() => { before?.Invoke(); ProcessPointerSample(new(delta)); return true; });
     internal void SampleRoutingCheck(RawPointerSample sample, Action? before = null)
@@ -23,13 +32,15 @@ public sealed partial class GlobalNavigationInput
     internal nint CreateHiddenTouchReceiverForCheck() => RoutingCheck(() =>
     {
         if (!touchEnabled) throw new InvalidOperationException("Touch mode fixture is not running.");
-        var receiver = new TouchWheelReceiver(new(-3000, -3000, -2600, -2700), ReceiveTouchWheel, () => { }, show: false);
-        touchReceivers.Add(receiver); return receiver.Handle;
+        var receiver = new TouchWheelReceiver(platform!.VirtualScreen, ReceiveTouchWheel, () => { }, show: false);
+        touchReceivers.Add(receiver);
+        RefreshTouchReceivers();
+        return receiver.Handle;
     });
     internal bool TouchReceiverTransparentForCheck() => RoutingCheck(() => touchReceivers.Single().NativePassThrough);
     internal long TouchContextValidatedForCheck() => RoutingCheck(() => touchContextValidated);
-    internal void TouchReceiverMessageForCheck(uint message, int delta)
-        => RoutingCheck(() => { touchReceivers.Single().SendFixtureMessage(message, unchecked((nuint)(delta << 16))); return true; });
+    internal void TouchReceiverMessageForCheck(uint message, int delta, bool shift = false)
+        => RoutingCheck(() => { touchReceivers.Single().SendFixtureMessage(message, unchecked((nuint)((delta << 16) | (shift ? 4 : 0)))); return true; });
     internal void PostTouchReceiverForCheck(uint message, int delta, bool shift = false)
         => RoutingCheck(() => { touchReceivers.Single().PostFixtureMessage(message, unchecked((nuint)((delta << 16) | (shift ? 4 : 0)))); return true; });
     private T RoutingCheck<T>(Func<T> action)

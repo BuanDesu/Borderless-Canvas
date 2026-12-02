@@ -36,7 +36,7 @@ public sealed partial class GlobalNavigationInput
         {
             available = false;
             Volatile.Write(ref hookHealth, $"输入接管失败（{error.NativeErrorCode}），请暂停后重新开始。");
-            Leave(HookHealth); Queue(new(NavigationInputKind.Fault, PointD.Zero)); return false;
+            Leave(HookHealth); QueueFault("重新注册键盘和鼠标钩子失败。"); return false;
         }
     }
     private bool ObserveRawHookHealth()

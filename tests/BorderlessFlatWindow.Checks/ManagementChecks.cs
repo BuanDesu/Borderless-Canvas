@@ -18,9 +18,9 @@ internal static partial class ManagementChecks
         yield return ("Shell relocation before parked foreground activation preserves world geometry", ShellActivation);
         yield return ("External drag/resize updates only that window in world space", ExternalDrag);
         yield return ("Intermediate queued movement callbacks cannot corrupt world geometry", Queued);
-        yield return ("Stalled movement times out and restores the full session", Timeout);
+        yield return ("A stalled window is restored and removed while a confirmed survivor stays managed", Timeout);
         yield return ("Partially rejected native batches restore every registered window", PartialFailure);
-        yield return ("Owned dialogs including indirect owner chains pause and restore management", Popup);
+        yield return ("Only a blocked managed owner pauses for an owned dialog, including indirect owner chains", Popup);
         yield return ("Closed targets release their records while survivors keep running at the current camera", Closed);
         yield return ("Closing all managed targets keeps an empty canvas running without ghosts", ClosedGroup);
         yield return ("Hide-before-destroy suspends only the closing target without recovering survivors", HiddenThenClosed);
@@ -38,49 +38,55 @@ internal static partial class ManagementChecks
         yield return ("Repeated pause preserves failed recovery state and all retained evidence", FailedRecoveryPause);
         yield return ("External recovery requires a complete report and a newly verified empty journal", ExternalRecovery);
         yield return ("Unstarted pause and stale external completion cannot change active management", InactivePause);
-        yield return ("Unsupported native state and mixed DPI cannot start management", Unsupported);
+        yield return ("Unsupported native state and unknown DPI cannot start management", Unsupported);
         yield return ("Same DPI multiscreen pans, primary-screen focus and recovery preserve world layout", MultipleScreens);
         yield return ("Rapid window cycling advances even before foreground callbacks arrive", Cycle);
         yield return ("Display geometry and DPI changes invalidate the active baseline", Displays);
         foreach (var item in DisplayTransitionCases()) yield return item;
+        foreach (var item in MixedDpiCases()) yield return item;
         foreach (var item in ArrangementCases()) yield return item;
         foreach (var item in PointerAndPinCases()) yield return item;
         foreach (var item in LifetimeCases()) yield return item;
         foreach (var item in WorkspaceCases()) yield return item;
+        foreach (var item in SpecialWindowsCases()) yield return item;
     }
     private static readonly DateTimeOffset Now = new(2026, 10, 18, 0, 0, 0, TimeSpan.FromHours(8));
     private static RectD Rect(double x, double y, double width = 640, double height = 480) => new(new PointD(x, y), new SizeD(width, height));
-    private sealed class Harness : IWindowObservationSource, IWindowMotionPort, IRecoveryWindowPort, IDisposable
+    private sealed partial class Harness : IWindowObservationSource, IWindowMotionPort, IRecoveryWindowPort, IDisposable
     {
         internal readonly Dictionary<nint, WindowObservation> Native = [];
+        internal readonly Dictionary<nint, WindowDpi> DpiByHandle = [];
         internal readonly WindowInspectionService Inspection;
         internal readonly ManagedCanvasSession Session;
         internal RecoveryJournal? Saved;
         internal bool Delayed;
         internal bool RejectPartial;
+        internal nint RejectPreflightHandle;
         internal bool AllowActivation = true;
         internal nint DeniedMark;
         internal int Batches;
         internal int Activations;
         internal int Restorations;
+        internal bool RegionConfirmed = true;
         internal nint? CaptureFailure;
         internal Action<nint>? DuringCapture;
         internal Action? DuringBatch;
         internal int InvalidDataSaves;
         internal bool FailRestore, FailLoad;
+        internal bool DelayWindowRestore, DenyWindowRestore;
         internal IReadOnlyList<WindowTranslation> LastBatch = [];
         internal readonly List<IReadOnlyList<WindowTranslation>> Pending = [];
         private readonly HashSet<Guid> markers = [];
         private RecoverySession? lastRecovery;
         internal readonly DisplayLayout Layout;
-        internal Harness(bool multiple = false, bool sameDpi = false)
+        internal Harness(bool multiple = false, bool sameDpi = false, DisplayLayout? layout = null)
         {
             Native[42] = Window(42, Rect(100, 140)); Native[43] = Window(43, Rect(900, 140));
             Inspection = new(this, new(999));
             DisplayMonitor[] monitors = multiple
                 ? [new("primary", true, new(0, 0, 1920, 1080), new(0, 40, 1920, 1080), 96), new("other", false, new(-1920, -200, 0, 880), new(-1920, -200, 0, 840), sameDpi ? 96u : 144u)]
                 : [new("primary", true, new(0, 0, 1920, 1080), new(0, 40, 1920, 1080), 96)];
-            Layout = new(monitors);
+            Layout = layout ?? new(monitors);
             Session = new(() => lastRecovery = new(new Store(this), this), this, Layout);
         }
         internal IReadOnlyList<InspectedWindow> Selected() => Inspection.Inspect().Entries.Where(entry => entry.Admission.IsAdmitted).ToArray();
@@ -101,16 +107,33 @@ internal static partial class ManagementChecks
             LastBatch = translations.ToArray();
             Require(translations.All(item => recovery.CanMove(item.RecoveryId)), "Batch lacks durable ownership.");
             DuringBatch?.Invoke();
+            if (RejectPreflightHandle != 0 && translations.FirstOrDefault(move =>
+                recovery.Journal.Entries.Any(entry => entry.Id == move.RecoveryId && entry.Identity.Handle == RejectPreflightHandle)) is { } rejected)
+                return new(false, "Controlled precise preflight rejection.", rejected.RecoveryId);
             if (RejectPartial) { Apply(translations.Take(1).ToArray()); return new(false, "Controlled partial rejection."); }
             if (Delayed) Pending.Add(translations.ToArray()); else Apply(translations);
             return new(true, "Controlled acceptance.");
         }
         public bool RequestActivation(RecoverySession recovery, Guid id) { Activations++; return AllowActivation; }
+        public bool ConfirmWindowRegion(RecoverySession recovery, Guid id, PixelRect target, PixelRect? clip, bool allowCorrection)
+            => RegionConfirmed && recovery.CanMove(id);
+        public PixelRect? ReadOwnedBounds(RecoverySession recovery, Guid id)
+        {
+            if (!recovery.CanMove(id)) return null;
+            var handle = recovery.Journal.Entries.Single(entry => entry.Id == id).Identity.Handle;
+            var bounds = Native[handle].Bounds!.Value;
+            return new((int)bounds.Position.X, (int)bounds.Position.Y, (int)bounds.Right, (int)bounds.Bottom);
+        }
+        public WindowDpi? ReadWindowDpi(RecoverySession recovery, Guid id)
+        {
+            var handle = recovery.Journal.Entries.Single(entry => entry.Id == id).Identity.Handle;
+            return DpiByHandle.TryGetValue(handle, out var dpi) ? dpi : null;
+        }
         public bool RequestRestore(RecoverySession recovery, Guid id)
         {
-            Require(recovery.CanMove(id), "Restore lacks durable ownership.");
-            var entry = recovery.Journal.Entries.Single(e => e.Id == id);
-            Native[entry.Identity.Handle] = Native[entry.Identity.Handle] with { IsMinimized = false };
+            if (DenyWindowRestore || !recovery.CanMove(id)) return false;
+            var entry = recovery.Journal.Entries.Single(item => item.Id == id);
+            if (!DelayWindowRestore) Native[entry.Identity.Handle] = Native[entry.Identity.Handle] with { IsMinimized = false };
             return true;
         }
         public OriginalWindowState Capture(NativeWindowIdentity identity)
@@ -131,7 +154,10 @@ internal static partial class ManagementChecks
             Restorations++;
             if (FailRestore) return new(entry.Id, RecoveryOutcome.Failed, "Controlled restore failure.");
             if (!Matches(entry, name)) return new(entry.Id, RecoveryOutcome.SkippedClosedOrReused, "Missing fixture.");
-            Native[entry.Identity.Handle] = Native[entry.Identity.Handle] with { Bounds = entry.Original.PhysicalBounds.ToRectD(), IsMinimized = entry.Original.Placement.ShowCommand == 2 };
+            var current = Native[entry.Identity.Handle];
+            Native[entry.Identity.Handle] = entry.Original.VisibilityManaged
+                ? current with { Bounds = entry.Original.PhysicalBounds.ToRectD(), IsVisible = true, IsMaximized = false, IsMinimized = false }
+                : current with { Bounds = entry.Original.PhysicalBounds.ToRectD(), IsMinimized = entry.Original.Placement.ShowCommand == 2 };
             markers.Remove(entry.Id); return new(entry.Id, RecoveryOutcome.Restored, "Restored fixture.");
         }
         private sealed class Store(Harness owner) : IRecoveryJournalStore
@@ -209,6 +235,9 @@ internal static partial class ManagementChecks
     {
         using var h = new Harness(); h.Begin(); h.Session.Pan(new(100, 0), Now); h.Tick(); var before = h.Session.Workspace.Windows[0]; var batches = h.Batches;
         h.Native[42] = h.Native[42] with { Bounds = Rect(200, 140, 680, 500) }; h.Tick();
+        Require(h.Session.HasPending && h.Session.Workspace.Windows.Single(window => window.Id == before.Id) == before,
+            "An unconfirmed external edit became a world placement.");
+        h.Tick(160);
         var after = h.Session.Workspace.Windows.Single(window => window.Id == before.Id);
         Require(after.Bounds.Position == new PointD(300, 100) && after.Bounds.Size == new SizeD(680, 500)
             && h.Batches == batches, "External edit failed to reflect world bounds or moved unrelated windows.");
@@ -235,8 +264,12 @@ internal static partial class ManagementChecks
     }
     private static void Timeout()
     {
-        using var h = new Harness(); h.Begin(); h.Delayed = true; h.Session.Pan(new(400, 0), Now); h.Tick(1600);
-        Require(h.Session.Status == CanvasSessionStatus.Paused && h.Restorations == 2 && h.Native[42].Bounds == Rect(100, 140), "Stall did not recover.");
+        using var h = new Harness(); h.Begin(); h.Delayed = true; Require(h.Session.Pan(new(400, 0), Now), h.Session.Message);
+        var survivor = h.Pending.Single().Single(move => h.Saved!.Entries.Any(entry => entry.Id == move.RecoveryId && entry.Identity.Handle == 43));
+        h.Apply([survivor]); h.Tick(1600);
+        Require(h.Session.IsRunning && !h.Session.HasPending && h.Restorations == 1 && h.Native[42].Bounds == Rect(100, 140)
+            && h.Native[43].Bounds == Rect(500, 140) && h.Session.ManagedHandles.SequenceEqual(new nint[] { 43 })
+            && h.Saved!.Entries.Single().Identity.Handle == 43, "Stall did not restore only the unconfirmed window.");
     }
     private static void PartialFailure()
     {
@@ -248,8 +281,14 @@ internal static partial class ManagementChecks
     private static void Popup()
     {
         using var h = new Harness(); h.Begin(); h.Session.Navigate(new(8000, 0), Now); h.Tick();
+        h.Native[42] = h.Native[42] with { IsEnabled = true };
         h.Native[50] = Window(50, Rect(0, 0)) with { OwnerHandle = 42, IsVisible = false, Title = "" };
-        h.Native[51] = Window(51, Rect(100, 100)) with { OwnerHandle = 50, Title = "Dialog" }; h.Tick();
+        h.Native[51] = Window(51, Rect(100, 100)) with { OwnerHandle = 50, Title = "Modeless palette" }; h.Tick();
+        Require(h.Session.IsRunning && h.Restorations == 0, "A modeless owned window paused the canvas.");
+        h.Native[42] = h.Native[42] with { IsEnabled = false };
+        h.Native[51] = h.Native[51] with { ClassName = "#32768", Title = "" }; h.Tick();
+        Require(h.Session.IsRunning && h.Restorations == 0, "A native menu paused the canvas.");
+        h.Native[51] = h.Native[51] with { ClassName = "#32770" }; h.Tick();
         Require(!h.Session.IsRunning && h.Restorations == 2, "Modal owner remained parked.");
     }
     private static void Closed()
@@ -337,22 +376,22 @@ internal static partial class ManagementChecks
     {
         using var h = new Harness(); h.Begin(); h.Session.Pan(new(200, 100), Now); h.Tick(); var before = h.Session.Workspace.Windows.ToArray(); var batches = h.Batches;
         h.Native[44] = Window(44, Rect(10, 20)); h.Native[45] = Window(45, Rect(50, 60)); h.CaptureFailure = 45;
-        Require(!h.Session.AddWindows(Late(h, 44, 45), Now) && !h.Session.IsRunning && h.Batches == batches && h.Saved!.Entries.Count == 0
+        Require(!h.Session.AddWindows(Late(h, 44, 45), Now) && h.Session.IsRunning && h.Batches == batches && h.Saved!.Entries.Count == 2
             && h.Session.Workspace.Windows.SequenceEqual(before) && h.Native[44].Bounds == Rect(10, 20), "Failed capture moved or published new windows.");
     }
     private static void RuntimeStorageFailure()
     {
-        using var h = new Harness(); h.Begin(); h.Native[44] = Window(44, Rect(10, 20)); h.InvalidDataSaves = 1;
-        Require(!h.Session.AddWindows(Late(h, 44), Now) && !h.Session.IsRunning && h.Saved!.Entries.Count == 0 && h.Native[44].Bounds == Rect(10, 20),
+        using var h = new Harness(); h.Begin(); h.Native[44] = Window(44, Rect(10, 20)); h.InvalidDataSaves = 1; var batches = h.Batches;
+        Require(!h.Session.AddWindows(Late(h, 44), Now) && h.Session.IsRunning && h.Batches == batches && h.Saved!.Entries.Count == 2 && h.Native[44].Bounds == Rect(10, 20),
             "InvalidDataException escaped or an unregistered window moved.");
     }
     private static void RuntimePartial()
     {
         using var h = new Harness(); h.Begin(); h.Session.Pan(new(200, 100), Now); h.Tick(); var before = h.Session.Workspace.Windows.ToArray(); var camera = h.Session.Workspace.Camera;
         h.Native[44] = Window(44, Rect(10, 20)); h.Native[45] = Window(45, Rect(50, 60)); h.RejectPartial = true;
-        Require(!h.Session.AddWindows(Late(h, 44, 45), Now) && !h.Session.IsRunning && h.Saved!.Entries.Count == 0
+        Require(!h.Session.AddWindows(Late(h, 44, 45), Now) && h.Session.IsRunning && h.Saved!.Entries.Count == 2
             && h.Session.Workspace.Windows.SequenceEqual(before) && h.Session.ManagedIds.Count == 2 && h.Session.Workspace.Camera == camera
-            && h.Native[42].Bounds == Rect(100, 140) && h.Native[44].Bounds == Rect(10, 20) && h.Native[45].Bounds == Rect(50, 60), "Partial late batch could not recover and roll back.");
+            && h.Native[42].Bounds == Rect(-100, 40) && h.Native[43].Bounds == Rect(700, 40) && h.Native[44].Bounds == Rect(10, 20) && h.Native[45].Bounds == Rect(50, 60), "Partial late batch could not recover and roll back.");
     }
     private static void RuntimeDispose()
     {
@@ -403,7 +442,10 @@ internal static partial class ManagementChecks
     }
     private static void Unsupported()
     {
-        using var multi = new Harness(true); Require(!multi.Session.Start(multi.Selected(), Now) && multi.Batches == 0, "Mixed DPI started.");
+        using var multi = new Harness(true);
+        var displays = new DisplayLayout(multi.Layout.Monitors.Select(m => m.IsPrimary ? m
+            : new DisplayMonitor(m.DeviceName, m.IsPrimary, m.Bounds, m.WorkArea, null)));
+        Require(multi.Session.ReconfigureDisplay(displays) && !multi.Session.Start(multi.Selected(), Now) && multi.Batches == 0, "Unknown DPI started.");
         using var top = new Harness(); top.Native[42] = top.Native[42] with { IsTopMost = true };
         Require(!top.Session.Start(top.Selected(), Now) && top.Saved is null, "Topmost selection registered.");
     }
@@ -414,11 +456,17 @@ internal static partial class ManagementChecks
         var originals = h.Native.ToDictionary(p => p.Key, p => p.Value.Bounds);
         h.Begin(); var world = h.Session.Workspace.Windows.ToArray();
         Require(h.Session.ParkedCount == 0 && h.Layout.SupportsCanvas, "Secondary screen was parked at start.");
-        Require(h.Session.Pan(new(240, -80), Now), h.Session.Message); h.Tick();
-        Require(h.Session.Workspace.Windows.SequenceEqual(world) && h.Native[43].Bounds!.Value.Position == new PointD(-1940, -20), "Secondary pan changed logical layout.");
+        var primaryCamera = h.Session.Workspace.Camera;
+        Require(h.Session.SelectDisplay(h.Layout.Monitors.Single(m => !m.IsPrimary).Identity) && h.Session.Pan(new(240, -80), Now), h.Session.Message); h.Tick();
+        Require(h.Session.Workspace.Windows.SequenceEqual(world) && h.Native[43].Bounds!.Value.Position == new PointD(-1940, -20)
+            && h.Session.Workspace.CameraFor(h.Layout.Primary) == primaryCamera && h.Native[42].Bounds == originals[42], "Secondary pan changed another screen or the logical layout.");
         var id = h.Inspection.Current.Entries.Single(e => e.Observation.Handle == 43).Id!.Value;
+        Require(h.Session.Back(Now) && h.Session.SelectDisplay(h.Layout.Primary.Identity), "Independent history or selection was lost.");
+        h.Tick();
         Require(h.Session.Focus(id, Now), h.Session.Message); h.Tick();
         Require(h.Native[43].Bounds!.Value.Center == h.Layout.Primary.WorkArea.ToRectD().Center, "Focus landed in a bezel or secondary screen.");
+        h.Session.Navigate(new(100000, -100000), Now); h.Tick();
+        h.Session.SelectDisplay(h.Layout.Monitors.Single(m => !m.IsPrimary).Identity);
         h.Session.Navigate(new(100000, -100000), Now); h.Tick();
         Require(h.Session.ParkedCount == 2 && h.Native.Values.All(w => h.Layout.Monitors.All(m => !BorderlessFlatWindow.Core.Canvas.WindowPlacementPlanner.Intersects(
             new((int)w.Bounds!.Value.Position.X, (int)w.Bounds.Value.Position.Y, (int)w.Bounds.Value.Right, (int)w.Bounds.Value.Bottom), m.Bounds))), "Parking touched a physical screen.");

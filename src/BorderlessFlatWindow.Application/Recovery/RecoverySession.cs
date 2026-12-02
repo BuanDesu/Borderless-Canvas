@@ -64,6 +64,44 @@ public sealed class RecoverySession : IDisposable
         return !inheritedPending && entry is { Armed: true } && windows.Matches(entry, Journal.MarkerName);
     }
 
+    public RecoveryEntry CaptureWindowRegion(Guid entryId)
+    {
+        if (!CanMove(entryId)) throw new InvalidOperationException("No current durable ownership for capturing a window region.");
+        var entry = Journal.Entries.Single(item => item.Id == entryId);
+        if (entry.Original.Region is not null) return entry;
+        var captured = windows.CaptureWindowRegion(entry, Journal.MarkerName);
+        var updated = entry with { Original = entry.Original with { Region = captured } };
+        Commit(Journal.WithEntries(Journal.Entries.Select(item => item.Id == entryId ? updated : item)));
+        return updated;
+    }
+
+    public bool RestoreWindowRegion(Guid entryId)
+    {
+        if (!CanMove(entryId)) return false;
+        var entry = Journal.Entries.Single(item => item.Id == entryId);
+        return windows.RestoreWindowRegion(entry, Journal.MarkerName);
+    }
+
+    public bool RecordVisibilityManagement(Guid entryId)
+    {
+        if (!CanMove(entryId)) return false;
+        var entry = Journal.Entries.Single(item => item.Id == entryId);
+        if (entry.Original.VisibilityManaged) return true;
+        var updated = entry with { Original = entry.Original with { VisibilityManaged = true } };
+        Commit(Journal.WithEntries(Journal.Entries.Select(item => item.Id == entryId ? updated : item)));
+        return true;
+    }
+
+    /// <summary>Roll back a single joined window without relinquishing the other managed windows.</summary>
+    public bool RestoreOwnedWindow(Guid id)
+    {
+        if (!CanMove(id)) return false;
+        var entry = Journal.Entries.Single(item => item.Id == id);
+        if (!windows.Restore(entry, Journal.MarkerName).IsTerminal) return false;
+        Commit(Journal.WithEntries(Journal.Entries.Where(item => item.Id != id)));
+        return true;
+    }
+
     public RecoveryReport RecoverAll()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -99,6 +137,7 @@ public sealed class RecoverySession : IDisposable
         if (inheritedPending) return false;
         var entry = Journal.Entries.FirstOrDefault(item => item.Id == id);
         if (entry is not { Armed: true } || !windows.Matches(entry, Journal.MarkerName)) return false;
+        if (!windows.RestoreWindowRegion(entry, Journal.MarkerName)) return false;
         windows.RemoveMarker(entry, Journal.MarkerName);
         Commit(Journal.WithEntries(Journal.Entries.Where(item => item.Id != id)));
         return true;

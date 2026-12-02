@@ -4,7 +4,13 @@ namespace BorderlessFlatWindow.App;
 internal sealed class ChromeButton : Button
 {
     internal Action<Graphics>? Artwork;
-    internal bool GameShape, SquareShape;
+    private bool selectedChoice;
+    [System.ComponentModel.DefaultValue(false)]
+    internal bool SelectedChoice
+    {
+        get => selectedChoice;
+        set { if (selectedChoice != value) { selectedChoice = value; Invalidate(); } }
+    }
     internal ChromeButton()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
@@ -19,16 +25,6 @@ internal sealed class ChromeButton : Button
     {
         // Initialize every buffer pixel. The native region exposes the actual parent outside the keycap.
         e.Graphics.Clear(ChromeTheme.Ink);
-    }
-    protected override void OnResize(EventArgs e) { base.OnResize(e); UpdateShape(); }
-    internal void UpdateShape()
-    {
-        if (Width < 8 || Height < 8) return;
-        var width = GameShape && !SquareShape ? Math.Min(Width, Height) - 8 : Width - 8;
-        var height = GameShape ? Math.Min(Width, Height) - 8 : Height - 9;
-        var rect = new RectangleF((Width - width) / 2f, GameShape ? 4 : 2, width, height);
-        using var path = ChromeTheme.Round(rect, GameShape ? SquareShape ? height * .25f : height / 2 : 19);
-        var old = Region; Region = Artwork is null ? new Region(path) : new Region(ClientRectangle); old?.Dispose();
     }
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }

@@ -120,6 +120,12 @@ internal static class NativeMethods
     internal static extern uint GetDpiForWindow(nint window);
 
     [DllImport("user32.dll")]
+    internal static extern nint GetWindowDpiAwarenessContext(nint window);
+
+    [DllImport("user32.dll")]
+    internal static extern int GetAwarenessFromDpiAwarenessContext(nint context);
+
+    [DllImport("user32.dll")]
     internal static extern nint MonitorFromWindow(nint window, uint flags);
 
     [DllImport("user32.dll")]

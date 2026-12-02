@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using BorderlessFlatWindow.Windows.Recovery;
 using BorderlessFlatWindow.Application.Recovery;
+using BorderlessFlatWindow.Core;
 
 namespace BorderlessFlatWindow.App;
 
@@ -22,7 +23,8 @@ internal sealed partial class RecoveryDiagnosticsControl : UserControl
     internal RecoveryDiagnosticsControl(string? journalPath = null)
     {
         this.journalPath = Path.GetFullPath(journalPath ?? JsonRecoveryJournalStore.DefaultPath);
-        var path = new TextBox { Dock = DockStyle.Top, ReadOnly = true, Text = this.journalPath, Height = 32 };
+        AccessibleName = ProductBrand.RecoveryTitle;
+        var path = new TextBox { Dock = DockStyle.Top, ReadOnly = true, Text = this.journalPath, Height = 32, AccessibleName = "本地恢复日志路径" };
         var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new(6) };
         actions.Controls.AddRange([refresh, recover]);
         refresh.Click += (_, _) => RefreshJournal();
@@ -31,7 +33,7 @@ internal sealed partial class RecoveryDiagnosticsControl : UserControl
         {
             Dock = DockStyle.Bottom,
             Padding = new(14),
-            Text = "恢复程序会核验窗口身份和实例标记，再恢复原始位置与显示状态。\n正常退出和异常恢复共用日志；失败项目保留，关闭或身份不符的窗口会跳过。\n也可独立运行 BorderlessFlatWindow.Recovery.exe；加 --inspect 只检查日志。"
+            Text = "独立恢复工具核验窗口身份和标记后，还原接管前的位置、尺寸和显示状态。待恢复的条目保留，可稍后重试。\n从便携包运行 Recover.cmd 即可独立恢复。Inspect-Recovery.cmd 只查看日志。"
         };
         Controls.Add(summary); Controls.Add(actions); Controls.Add(path); Controls.Add(hint);
     }

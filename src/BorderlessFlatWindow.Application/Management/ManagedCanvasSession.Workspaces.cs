@@ -51,7 +51,7 @@ public sealed partial class ManagedCanvasSession
     public bool ApplyWorkspaceMember(InspectedWindow entry, RectD worldBounds, DateTimeOffset now)
     {
         if (!IsRunning || busy || recovery is null || !workspaceRestoring || entry.Id is not { } id || entry.Observation.Identity is not { } identity
-            || Unsupported(entry, layout) is not null || !planner.TryPlan(worldBounds, Workspace.Camera.Position, out var plan)) return false;
+            || Unsupported(entry, layout) is not null) return false;
         busy = true;
         var epoch = workspaceEpoch;
         try
@@ -63,19 +63,26 @@ public sealed partial class ManagedCanvasSession
                 var original = recovery.Register(identity); // The same durable original survives a minimized -> normal handoff.
                 workspacePrepared[identity] = original.Id;
                 ThrowIfClosing(); if (!workspaceRestoring || epoch != workspaceEpoch) return false;
-                state = new(id, identity, original.Id, actual);
+                state = new(id, identity, original.Id, actual, layout.MonitorFor(actual).Identity);
             }
             if (state.Identity != identity || !recovery.CanMove(state.RecoveryId)) return false;
             ThrowIfClosing(); if (!workspaceRestoring || epoch != workspaceEpoch) return false;
-            state.Suspended = false; state.Observed = actual; state.Desired = plan!.PhysicalBounds; state.Parked = plan.IsParked;
+            if (!TryPlanPlacement(worldBounds, state, Projectors(), out var target, preferred: ActiveDisplay.Identity,
+                canvasId: Workspace.CanvasIdFor(ActiveDisplay), parkInStack: false) || target is not { } plan) return false;
+            state.Observed = actual;
+            var needsMove = actual != plan.PhysicalBounds || state.Clip != plan.Clip;
+            var move = needsMove ? PrepareProjectionMove(state, plan, resizeLayout: actual.Size != plan.PhysicalBounds.Size) : null;
+            state.DisplayIdentity = plan.DisplayIdentity ?? ActiveDisplay.Identity;
+            state.ParkedInStack = false;
+            state.Suspended = false; state.Desired = plan.PhysicalBounds; state.Parked = plan.IsParked;
             state.Expected.Clear(); state.Expected.Add(actual); state.Expected.Add(plan.PhysicalBounds);
-            state.Deadline = actual == plan.PhysicalBounds ? null : now.AddMilliseconds(1500);
-            if (state.Deadline is not null && motion.RequestBatch(recovery, [new(state.RecoveryId, plan.PhysicalBounds, Resize: true)]) is { Accepted: false })
+            state.Deadline = needsMove ? now.AddMilliseconds(1500) : null;
+            if (move is not null && motion.RequestBatch(recovery, [move]) is { Accepted: false })
             { PauseInternal("工作区位置或尺寸被拒绝，已暂停恢复。"); return false; }
             ThrowIfClosing();
             if (!workspaceRestoring || epoch != workspaceEpoch) { PauseInternal("工作区提交期间已取消，已暂停并恢复原位。"); return false; }
             managed[id] = state; workspacePrepared.Remove(identity);
-            Workspace.UpsertWindow(new(id, entry.Observation.Title, worldBounds));
+            Workspace.UpsertWindow(new(id, entry.Observation.Title, worldBounds) { CanvasId = Workspace.CanvasIdFor(ActiveDisplay) });
             InvalidateArrangementFor(id); activation = cycleTarget = null;
             Message = "正在核验工作区窗口布局。";
             return true;
@@ -89,14 +96,17 @@ public sealed partial class ManagedCanvasSession
 
     public RectD ProjectWorkspaceMember(LocationBookmark bookmark, WorkspaceMember member)
     {
-        var scale = (layout.Primary.EffectiveDpi ?? 96) / (double)(bookmark.Layout?.Dpi ?? 96);
+        var scale = 96d / (bookmark.Layout?.Dpi ?? 96);
         var size = new SizeD(member.Bounds.Size.Width * scale, member.Bounds.Size.Height * scale);
         var delta = member.Bounds.Position - bookmark.CameraPosition;
         var position = bookmark.CameraPosition + new PointD(delta.X * scale, delta.Y * scale);
-        var areas = layout.Monitors.Select(m => new RectD(bookmark.CameraPosition + m.WorkArea.Position - layout.CanvasWorkArea.Position, m.WorkArea.Size)).ToArray();
-        var target = new RectD(position, size);
+        // Paged navigation can snap the saved anchor to a page on the target display.
+        var active = ActiveDisplay;
+        var anchor = Workspace.IsPaged(active) ? Workspace.PageArea(PageAtCameraPosition(bookmark.CameraPosition)).Position : bookmark.CameraPosition;
+        var areas = layout.Monitors.Where(m => Workspace.CanvasIdFor(m) == Workspace.CanvasIdFor(active))
+            .Select(m => m == active ? new RectD(anchor, Workspace.CameraFor(m).Bounds.Size) : Workspace.CameraFor(m).Bounds);
+        var target = new RectD(position + (anchor - bookmark.CameraPosition), size);
         if (areas.Any(a => target.Right > a.Position.X && target.Position.X < a.Right && target.Bottom > a.Position.Y && target.Position.Y < a.Bottom)) return target;
-        var primary = layout.Primary.WorkArea;
-        return new(bookmark.CameraPosition + primary.Position - layout.CanvasWorkArea.Position + new PointD(24, 24), size);
+        return new(anchor + new PointD(24, 24), size);
     }
 }

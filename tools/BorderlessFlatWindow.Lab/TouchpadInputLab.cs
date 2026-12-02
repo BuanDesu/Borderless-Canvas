@@ -54,7 +54,7 @@ internal sealed class TouchpadInputLab : Form
     private void Start(bool focus)
     {
         Stop();
-        input ??= new(() => { if (IsHandleCreated && !IsDisposed) BeginInvoke(() => { if (!IsDisposed) frame.Start(); }); }, new(twoButtonDrag: false, edgePan: false));
+        input ??= new(() => { if (IsHandleCreated && !IsDisposed) BeginInvoke(() => { if (!IsDisposed) frame.Start(); }); }, new(twoButtonDrag: false));
         var bounds = area.RectangleToScreen(area.ClientRectangle);
         input.ConfigureScreens([new(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom)], [new(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom)]);
         input.SetAvailable(true);

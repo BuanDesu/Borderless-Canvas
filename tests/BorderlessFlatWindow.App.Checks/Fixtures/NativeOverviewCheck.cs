@@ -241,7 +241,7 @@ internal static class NativeOverviewCheck
             foreach (var scale in new[] { 1d, 1.25, 2 })
             {
                 var model = new SpatialOverviewSession(models, camera, new(1600, 1200));
-                using var view = new SpatialOverviewView(model, camera.Position, camera.ViewportSize, [camera.Bounds], ChromeTheme.Candy, synthetic: true);
+                using var view = new SpatialOverviewView(model, camera.Position, camera.ViewportSize, [camera.Bounds], ChromeTheme.Accents, synthetic: true);
                 view.SetWorkspaces([new(null, "原点", PointD.Zero)]); view.SetViewport(1600, 1200, scale);
                 var layout = view.PreviewLayout();
                 if (layout.Count <= models.Length || layout.Any(card => card.Bounds is { } rect

@@ -23,14 +23,19 @@ internal static class Program
         if (args.Contains("--capture-fixture", StringComparer.Ordinal)) return RecoveryChecks.CaptureFixture(args);
         if (args.Contains("--serve-management-fixtures", StringComparer.Ordinal)) return ManagedCanvasChecks.Serve();
         if (args.Contains("--serve-pin-menu", StringComparer.Ordinal)) return PointerAndPinChecks.ServeMenu();
-        if (args.Contains("--recovery-display-only", StringComparer.Ordinal))
+        var mixedRecovery = args.Contains("--recovery-mixed-dpi", StringComparer.Ordinal);
+        var mixedCanvas = args.Contains("--canvas-mixed-dpi", StringComparer.Ordinal);
+        if (mixedRecovery || mixedCanvas || args.Contains("--recovery-display-only", StringComparer.Ordinal))
         {
             ApplicationConfiguration.Initialize(); var displayFailures = 0;
-            RecoveryChecks.RunDisplayChanges((name, action) =>
+            void CheckDisplayRecovery(string name, Action action)
             {
                 try { action(); Console.WriteLine("PASS " + name); }
                 catch (Exception error) { displayFailures++; Console.WriteLine("FAIL " + name + ": " + error.Message); }
-            });
+            }
+            if (mixedCanvas) ManagedCanvasChecks.RunMixedDpi(CheckDisplayRecovery);
+            else if (mixedRecovery) RecoveryChecks.RunMixedDpiRecovery(CheckDisplayRecovery);
+            else RecoveryChecks.RunDisplayChanges(CheckDisplayRecovery);
             return displayFailures == 0 ? 0 : 1;
         }
         if (args.Contains("--overview-only", StringComparer.Ordinal))
@@ -47,6 +52,8 @@ internal static class Program
         var storage = StorageChecks.Run();
         var bookmarkStorage = BookmarkStorageChecks.Run();
         var preferenceStorage = PreferencesStorageChecks.Run();
+        var windowGroups = WindowGroupStorageChecks.Run();
+        if (windowGroups != 0) return windowGroups;
         if (preferenceStorage != 0) return preferenceStorage;
         if (bookmarkStorage != 0) return bookmarkStorage;
         if (storage != 0) return storage;

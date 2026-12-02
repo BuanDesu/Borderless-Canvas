@@ -1,7 +1,11 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using BorderlessFlatWindow.Application;
+using BorderlessFlatWindow.Application.Management;
 using BorderlessFlatWindow.Application.Navigation;
 using BorderlessFlatWindow.Application.Preferences;
+using BorderlessFlatWindow.Core.Canvas;
+using BorderlessFlatWindow.Core.Geometry;
 using BorderlessFlatWindow.Windows.Preferences;
 
 namespace BorderlessFlatWindow.Windows.Checks;
@@ -19,15 +23,18 @@ internal static class PreferencesStorageChecks
             ("Oversized preferences are rejected before parsing or overwriting", Oversized),
             ("Invalid preference writes never replace the saved document", InvalidWrite),
             ("Preference paths cannot alias recovery or bookmarks through case or relative segments", SeparatePaths),
-            ("Version-one preferences migrate in memory and preserve new pointer and shortcut choices after saving", Migration) };
+            ("Version-one preferences migrate in memory and preserve new pointer and shortcut choices after saving", Migration),
+            ("Composition storage preserves page coordinates, shape, names and app matches without window identity", CompositionStorage) };
         var failures = 0;
         foreach (var (name, run) in cases)
         { try { run(); Console.WriteLine("PASS " + name); } catch (Exception error) { failures++; Console.WriteLine("FAIL " + name + ": " + error.Message); } }
         Console.WriteLine($"{cases.Length - failures}/{cases.Length} preference storage checks passed."); return failures == 0 ? 0 : 1;
     }
     private static string NewPath() => StorageChecks.NewPath("preferences");
-    private static UserPreferences Custom => new(new(false, false, true, 330, edgePan: false, pointerSpeed: 1.75), ManualNavigationShortcut.ControlAltN, false, false, false, false)
-        { Bindings = NavigationKeyBindings.Default with { Touch = new(7, 0x54), Home = new(3, 0x48), Back = new(3, 0x42) } };
+    private static UserPreferences Custom => new(new(false, false, true, 330, pointerSpeed: 1.75), ManualNavigationShortcut.ControlAltN, false, false, false, false)
+        { Bindings = NavigationKeyBindings.Default with { Touch = new(7, 0x54), Home = new(3, 0x48), Back = new(3, 0x42), Layout = new(7, 0x4C),
+                CyclePrevious = new(7, 0x59), PageLeft = new(15, 0x25), OperationWheelModifiers = 6 },
+            Theme = AppearanceTheme.System };
     private static void Require(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
     private static void Throws<T>(Action action) where T : Exception
     { try { action(); } catch (T) { return; } throw new InvalidOperationException("Expected " + typeof(T).Name); }
@@ -41,7 +48,8 @@ internal static class PreferencesStorageChecks
         using var reopened = new JsonPreferencesStore(path); Require(reopened.Load() == Custom && reopened.CanWrite, "Preferences did not survive reopening.");
         using var json = JsonDocument.Parse(File.ReadAllText(path));
         var keys = json.RootElement.EnumerateObject().Select(p => p.Name).Order().ToArray();
-        Require(keys.SequenceEqual(new[] { "Version", "VerticalWheel", "HorizontalWheel", "TwoButtonDrag", "WheelDistance", "Shortcut", "AutomaticAdmission", "FollowWallpaper", "AnimateOverview", "EdgePan", "PointerSpeed", "ShortcutMenu", "KeyBindings" }.Order()), "Unexpected runtime/identity fields were persisted.");
+        Require(keys.SequenceEqual(new[] { "Version", "VerticalWheel", "HorizontalWheel", "TwoButtonDrag", "WheelDistance", "Shortcut", "AutomaticAdmission", "FollowWallpaper", "AnimateOverview", "EdgePan", "PointerSpeed", "ShortcutMenu", "KeyBindings", "Theme" }.Order()), "Unexpected runtime/identity fields were persisted.");
+        Require(!json.RootElement.GetProperty("EdgePan").GetBoolean(), "The legacy field must keep edge movement off after rollback.");
     }
     private static void InvalidFiles()
     {
@@ -53,7 +61,10 @@ internal static class PreferencesStorageChecks
             n => n["Unknown"] = true, n => n["AutomaticAdmission"] = "true", n => n["KeyBindings"] = null,
             n => n["KeyBindings"]!["Touch"]!["Modifiers"] = 8, n => n["KeyBindings"]!["Home"] = null,
             n => n["KeyBindings"]!["Touch"]!["Key"] = 0x2E, n => n["KeyBindings"]!.AsObject().Remove("Touch"),
-            n => n["KeyBindings"]!["Home"]!.AsObject().Remove("Modifiers") })
+            n => n["KeyBindings"]!["Home"]!.AsObject().Remove("Modifiers"), n => n["Theme"] = 99,
+            n => n.AsObject().Remove("Theme"), n => n["KeyBindings"]!.AsObject().Remove("Layout"),
+            n => n["KeyBindings"]!.AsObject().Remove("CycleNext"), n => n["KeyBindings"]!.AsObject().Remove("OperationWheelModifiers"),
+            n => n["KeyBindings"]!["OperationWheelModifiers"] = 1 })
         { var node = JsonNode.Parse(valid)!; mutation(node); samples.Add(node.ToJsonString()); }
         foreach (var sample in samples)
         {
@@ -104,6 +115,7 @@ internal static class PreferencesStorageChecks
         var path = NewPath(); var sibling = Path.Combine(Path.GetDirectoryName(path)!, ".", Path.GetFileName(path));
         Throws<ArgumentException>(() => JsonPreferencesStore.EnsureSeparateDataFiles(path, sibling, path + ".bookmarks"));
         Throws<ArgumentException>(() => JsonPreferencesStore.EnsureSeparateDataFiles(path, path + ".recovery", path.ToUpperInvariant()));
+        Throws<ArgumentException>(() => JsonPreferencesStore.EnsureSeparateDataFiles(path, path + ".recovery", path + ".bookmarks", sibling));
         Require(!File.Exists(path), "Path validation created data.");
     }
     private static void Migration()
@@ -112,12 +124,70 @@ internal static class PreferencesStorageChecks
         const string legacy = "{\"Version\":1,\"VerticalWheel\":false,\"HorizontalWheel\":true,\"TwoButtonDrag\":true,\"WheelDistance\":330,\"Shortcut\":1,\"AutomaticAdmission\":true,\"FollowWallpaper\":false,\"AnimateOverview\":true}";
         File.WriteAllText(path, legacy);
         using var store = new JsonPreferencesStore(path); var value = store.Load()!;
-        Require(!value.Navigation.VerticalWheel && value.Navigation.WheelDistance == 330 && value.Navigation.EdgePan && value.Navigation.PointerSpeed == 1
+        Require(!value.Navigation.VerticalWheel && value.Navigation.WheelDistance == 330 && value.Navigation.PointerSpeed == 1
             && value.ShortcutMenu && File.ReadAllText(path) == legacy, "Legacy choices were lost or reading rewrote the file.");
         var previous = JsonNode.Parse(legacy)!; previous["Version"] = 2; previous["EdgePan"] = false; previous["PointerSpeed"] = 1.5; previous["ShortcutMenu"] = false;
         var versionTwo = previous.ToJsonString(); File.WriteAllText(path, versionTwo); value = store.Load()!;
-        Require(value.Bindings == NavigationKeyBindings.Default && !value.Navigation.EdgePan && value.Navigation.PointerSpeed == 1.5 && !value.ShortcutMenu
+        Require(value.Bindings == NavigationKeyBindings.Default && value.Navigation.PointerSpeed == 1.5 && !value.ShortcutMenu
             && File.ReadAllText(path) == versionTwo, "Version-two migration lost old choices, enabled manual keys or rewrote the file.");
-        store.Save(Custom); Require(store.Load() == Custom && JsonNode.Parse(File.ReadAllText(path))!["Version"]!.GetValue<int>() == 3, "New choices did not persist in the new schema.");
+        store.Save(Custom);
+        var migratedDocument = JsonNode.Parse(File.ReadAllText(path))!;
+        Require(migratedDocument["Version"]!.GetValue<int>() == 6, "Operation wheel choices did not persist in v6.");
+        var keys = migratedDocument["KeyBindings"]!;
+        migratedDocument["Version"] = 5;
+        keys.AsObject().Remove("OperationWheelModifiers");
+        keys["PageRight"] = JsonSerializer.SerializeToNode(new KeyChord(11, 0x27));
+        keys["PageUp"] = JsonSerializer.SerializeToNode(new KeyChord(11, 0x26));
+        var versionFive = migratedDocument.ToJsonString();
+        File.WriteAllText(path, versionFive);
+        var oldPaging = store.Load()!.Bindings;
+        Require(oldPaging == Custom.Bindings with { OperationWheelModifiers = NavigationKeyBindings.Default.OperationWheelModifiers }
+            && File.ReadAllText(path) == versionFive, "Version-five migration rewrote gestures or custom page chords.");
+        keys["PageLeft"] = JsonSerializer.SerializeToNode(new KeyChord(7, 0x27));
+        File.WriteAllText(path, migratedDocument.ToJsonString());
+        var overlapping = store.Load()!.Bindings;
+        Require(overlapping.PageLeft == new KeyChord(7, 0x27) && overlapping.PageRight == new KeyChord(11, 0x27),
+            "The new default must give way to an existing custom page chord.");
+        foreach (var key in new[] { "CyclePrevious", "CycleNext", "PageLeft", "PageRight", "PageUp", "PageDown" }) keys.AsObject().Remove(key);
+        migratedDocument["Version"] = 4; migratedDocument["Theme"] = 1;
+        var versionFour = migratedDocument.ToJsonString();
+        File.WriteAllText(path, versionFour);
+        var older = store.Load()!;
+        Require(older.Bindings == Custom.Bindings with
+            { CyclePrevious = NavigationKeyBindings.Default.CyclePrevious, PageLeft = NavigationKeyBindings.Default.PageLeft,
+                OperationWheelModifiers = NavigationKeyBindings.Default.OperationWheelModifiers }
+            && older.Theme == Custom.Theme && File.ReadAllText(path) == versionFour, "Version-four bindings or theme changed during migration.");
+        migratedDocument["Version"] = 3; migratedDocument.AsObject().Remove("Theme");
+        keys.AsObject().Remove("Layout"); keys["Touch"] = JsonSerializer.SerializeToNode(NavigationKeyBindings.Default.Layout);
+        var previousText = migratedDocument.ToJsonString(); File.WriteAllText(path, previousText);
+        var migrated = store.Load()!;
+        Require(migrated.Theme == AppearanceTheme.System && migrated.Bindings.Touch == NavigationKeyBindings.Default.Layout
+            && migrated.Bindings.Layout != migrated.Bindings.Touch && migrated.Bindings.Home == Custom.Bindings.Home
+            && migrated.Navigation == Custom.Navigation && migrated.AutomaticAdmission == Custom.AutomaticAdmission
+            && File.ReadAllText(path) == previousText, "Version-three migration changed existing bindings or settings.");
+        store.Save(Custom); Require(store.Load() == Custom, "The migrated settings could not be saved as v6.");
+    }
+
+    private static void CompositionStorage()
+    {
+        var path = NewPath();
+        var window = Guid.NewGuid();
+        var page = new CanvasPage(-8, 13);
+        var area = new RectD(new(-6400, 11700), new(800, 900));
+        var tree = FibonacciTiling.Empty.Add(window, null, area).Split(window, TileAxis.Rows, FibonacciTiling.GoldenRatio);
+        var appMatch = new string('A', 64);
+        var matched = new Dictionary<Guid, string> { [tree.Assignments.First().Slot] = appMatch };
+        using (var store = new JsonTilingStore(path))
+        {
+            Require(store.Load().Count == 0, "Composition fixture was not empty.");
+            store.Save(new Dictionary<string, TilingRegion> { [page.Key] = new("示例", tree, ApplicationMatches: matched) },
+                true, new Dictionary<string, CanvasPage> { ["screen-synthetic"] = page });
+        }
+        using var reloaded = new JsonTilingStore(path);
+        var value = reloaded.Load()[page.Key];
+        Require(reloaded.Paging && reloaded.Pages["screen-synthetic"] == page && value.Name == "示例"
+            && value.Layout.ExportShape().SequenceEqual(tree.ExportShape()) && !value.Layout.WindowIds.Any()
+            && value.ApplicationMatches!.Single().Value == appMatch && !File.ReadAllText(path).Contains(window.ToString(), StringComparison.OrdinalIgnoreCase),
+            "Page layout lost saved choices or leaked its live assignments.");
     }
 }

@@ -10,7 +10,9 @@ internal sealed partial class ManagedCanvasControl
         + $"触控输入：{globalInput?.TouchInputMessage ?? "尚未初始化"}\r\n"
         + $"触控接收：{globalInput?.TouchReceiverMessage ?? "尚未初始化"}\r\n"
         + $"输入通知：{(globalInput?.HasPendingUiNotification == true ? "待消费" : "已同步")} · UI 泵{(navigationTimer.Enabled ? "运行" : "停止")} · 已投递 {deliveredInputWakes}\r\n"
-        + $"最近退出：{globalInput?.LastExitReason ?? "尚无记录"}\r\n\r\n{navigationStatus.Text}\r\n{overviewShortcutStatus.Text}\r\n{globalInput?.PointerMessage}\r\n{session?.Message}";
+        + $"最近退出：{globalInput?.LastExitReason ?? "尚无记录"}\r\n"
+        + $"首次输入故障：{globalInput?.FirstInputFault ?? "尚无记录"}\r\n本次接管暂停原因：{session?.LastPauseReason ?? "尚无记录"}\r\n\r\n"
+        + $"{navigationStatus.Text}\r\n{overviewShortcutStatus.Text}\r\n{globalInput?.PointerMessage}\r\n{session?.Message}";
 
     internal void ShowRuntimeInformation(string? captured = null)
     {

@@ -10,7 +10,7 @@
   <ItemGroup>
     <!-- Private partial fixtures compile the single production source set, never a copied implementation. -->
     <Compile Include="../../src/BorderlessFlatWindow.App/**/*.cs" Exclude="../../src/BorderlessFlatWindow.App/**/bin/**;../../src/BorderlessFlatWindow.App/**/obj/**;../../src/BorderlessFlatWindow.App/Program.cs" Link="Production/%(RecursiveDir)%(Filename)%(Extension)" />
-    <EmbeddedResource Include="../../src/BorderlessFlatWindow.App/Assets/Borderless.ico;../../src/BorderlessFlatWindow.App/Assets/*.svg" LogicalName="BorderlessFlatWindow.App.Assets.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../src/BorderlessFlatWindow.App/Assets/*.ico;../../src/BorderlessFlatWindow.App/Assets/*.svg" LogicalName="BorderlessFlatWindow.App.Assets.%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../src/BorderlessFlatWindow.App/Assets/Fonts/*.ttf" LogicalName="BorderlessFlatWindow.App.Assets.Fonts.%(Filename)%(Extension)" />
     <ProjectReference Include="../../src/BorderlessFlatWindow.Presentation/BorderlessFlatWindow.Presentation.csproj" />
     <ProjectReference Include="../../src/BorderlessFlatWindow.Windows/BorderlessFlatWindow.Windows.csproj" />

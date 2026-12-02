@@ -6,39 +6,39 @@ internal static class AppearanceChecks
 {
     internal static IEnumerable<(string Name, Action Run)> Cases()
     {
-        yield return ("Wallpaper palette follows dominant warm and cool hue families", Dominant);
-        yield return ("Neutral, empty and near-black samples keep the readable default palette", Neutral);
-        yield return ("Adaptive accents stay colorful and permit a legible black or white foreground", Contrast);
-        yield return ("Wallpaper palette is independent of sample enumeration order", Order);
+        yield return ("Monet matches upstream Tonal Spot roles for both review wallpapers", MonetRoles);
+        yield return ("Celebi and Score choose a chromatic wallpaper seed or request system fallback", MonetSeeds);
         yield return ("Fill and fit samples account for cropping and letterboxes", Crop);
         yield return ("Wallpaper span, tile and stretch support negative monitor origins", MultiMonitor);
         yield return ("Overview motion reaches exact endpoints and clamps elapsed progress", Endpoints);
         yield return ("Overview motion shrinks monotonically without moving the world model", Motion);
     }
     private static void Require(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
-    private static void Dominant()
+    private static void MonetRoles()
     {
-        var warm = CandyPalette.FromSamples([new(220, 80, 30), new(200, 70, 20), new(20, 120, 200)]);
-        var cool = CandyPalette.FromSamples([new(20, 90, 220), new(30, 100, 210), new(210, 80, 20)]);
-        Require(warm.Primary.Hue is >= 0 and < 45 && cool.Primary.Hue is > 190 and < 250
-            && CandyPalette.FromSamples([new(255, 0, 0)]).Primary.Hue < 10, "Dominant hue family was lost.");
-    }
-    private static void Neutral() => Require(CandyPalette.FromSamples([]) == CandyPalette.Default
-        && CandyPalette.FromSamples([new(0, 0, 0), new(255, 255, 255), new(90, 90, 90), new(8, 3, 2)]) == CandyPalette.Default, "Neutral fallback was unstable.");
-    private static void Contrast()
-    {
-        for (var hue = 0; hue < 360; hue += 5)
+        // @material/material-color-utilities 0.3.0, SchemeTonalSpot, contrast 0.
+        foreach (var (seed, dark, primary, onPrimary, container, onContainer) in new[]
         {
-            var p = CandyPalette.FromSamples([Rgb.Hsv(hue, .8, .8)]);
-            foreach (var c in new[] { p.Primary, p.Secondary, p.Tertiary, p.Quaternary })
-                Require(c.Saturation >= .6 && Math.Max(c.Contrast(new(0, 0, 0)), c.Contrast(new(255, 255, 255))) >= 4.5, "Accent cannot support readable text.");
+            (0xff549a95u, false, 0xff006a65u, 0xffffffffu, 0xff9df1ebu, 0xff00504cu),
+            (0xff549a95u, true, 0xff80d5cfu, 0xff003734u, 0xff00504cu, 0xff9df1ebu),
+            (0xffc78267u, false, 0xff8e4d32u, 0xffffffffu, 0xffffdbceu, 0xff71361du),
+            (0xffc78267u, true, 0xffffb599u, 0xff552009u, 0xff71361du, 0xffffdbceu)
+        })
+        {
+            var palette = MonetPalette.FromSeed(seed, dark);
+            Require(new[] { palette.Primary, palette.OnPrimary, palette.Container, palette.OnContainer }
+                .Select(c => (uint)c.ToArgb()).SequenceEqual(new[] { primary, onPrimary, container, onContainer }), "Tonal Spot role mismatch.");
         }
     }
-    private static void Order()
+
+    private static void MonetSeeds()
     {
-        Rgb[] samples = [new(240, 80, 20), new(20, 80, 230), new(220, 70, 20), new(30, 110, 210)];
-        Require(CandyPalette.FromSamples(samples) == CandyPalette.FromSamples(samples.Reverse()), "Order changed the palette.");
+        Require(MonetPalette.SelectSeed([]) is null && MonetPalette.SelectSeed([0xff000000, 0xff888888, 0xffffffff]) is null,
+            "Neutral wallpaper should use the system accent.");
+        Require(MonetPalette.SelectSeed([0xff549a95, 0xff549a95, 0xffffffff]) == 0xff549a95,
+            "Expected the chromatic sample to win.");
     }
+
     private static void Crop()
     {
         var monitor = new RectD(new(0, 0), new(200, 100));

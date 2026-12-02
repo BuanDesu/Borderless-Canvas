@@ -1,4 +1,5 @@
 using BorderlessFlatWindow.Application.Discovery;
+using BorderlessFlatWindow.Application.Overview;
 using BorderlessFlatWindow.Core.Canvas;
 using BorderlessFlatWindow.Core.Geometry;
 
@@ -24,9 +25,13 @@ internal interface IOverviewPresenter : IDisposable
     PointD? ConfirmedCameraPosition { get; }
     Guid? ConfirmedWorkspaceId => null;
     void SetWorkspaceActions(WorkspaceActions actions) { }
+    string? SelectedDisplayIdentity => null;
     double PrepareHiddenHost();
     void SetInitialSelection(Guid? selected);
     void SetPreviewSources(IEnumerable<OverviewPreviewSource> sources);
+    void SetPages(IReadOnlyList<(RectD Bounds, string Name)> pages) { }
+    void SetPageCells(IReadOnlyList<OverviewPageCell> pages) { }
+    void SetTiling(IReadOnlyList<RectD> tiles) { }
     void UpdateWindows(IEnumerable<CanvasWindow> windows, bool running, string message);
     void SetOpenTimings(long requested, double reconcile, double construction, double dispatch = 0, double queue = 0);
     void SetHostTimings(double hide, double show, double? desktopFlush = null);
@@ -69,9 +74,13 @@ internal sealed class FormOverviewPresenter : IOverviewPresenter
     public PointD? ConfirmedCameraPosition => form.ConfirmedCameraPosition;
     public Guid? ConfirmedWorkspaceId => form.ConfirmedWorkspaceId;
     public void SetWorkspaceActions(WorkspaceActions actions) => form.WorkspaceActions = actions;
+    public string? SelectedDisplayIdentity => form.SelectedDisplayIdentity;
     public double PrepareHiddenHost() => form.PrepareHiddenHost();
     public void SetInitialSelection(Guid? selected) => form.SetInitialSelection(selected);
     public void SetPreviewSources(IEnumerable<OverviewPreviewSource> sources) => form.SetPreviewSources(sources);
+    public void SetPages(IReadOnlyList<(RectD Bounds, string Name)> pages) => form.SetPages(pages);
+    public void SetPageCells(IReadOnlyList<OverviewPageCell> pages) => form.SetPageCells(pages);
+    public void SetTiling(IReadOnlyList<RectD> tiles) => form.SetTiling(tiles);
     public void UpdateWindows(IEnumerable<CanvasWindow> windows, bool running, string message) => form.UpdateWindows(windows, running, message);
     public void SetOpenTimings(long requested, double reconcile, double construction, double dispatch = 0, double queue = 0) => form.SetOpenTimings(requested, reconcile, construction, dispatch, queue);
     public void SetHostTimings(double hide, double show, double? desktopFlush = null) => form.SetHostTimings(hide, show, desktopFlush);

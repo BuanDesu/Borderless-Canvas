@@ -30,12 +30,12 @@ internal sealed class DisplayDiagnosticsControl : UserControl
             Dock = DockStyle.Bottom,
             Height = 112,
             Padding = new(10),
-            Text = "工作区由 Windows 提供，保留任务栏等系统区域；边界允许负坐标。\n物理坐标 = 世界坐标 − 相机位置 + 各屏工作区包围框的左上角；一单位对应一物理像素。\n同 DPI 多屏共享连续画布；屏间空隙不计入可见区域。混合 DPI 仍需验证应用跨屏尺寸变化。"
+            Text = "每屏使用 Windows 工作区和系统缩放。世界坐标按 96 DPI 逻辑单位记录，屏幕物理坐标允许负数。\n每块屏幕有独立相机和返回记录，窗口共享同一套世界坐标。"
         };
         Controls.Add(list); Controls.Add(summary); Controls.Add(actions); Controls.Add(explanation);
     }
 
-    internal void RefreshDisplays()
+    internal bool RefreshDisplays()
     {
         try
         {
@@ -53,11 +53,13 @@ internal sealed class DisplayDiagnosticsControl : UserControl
             }
             finally { list.EndUpdate(); }
             summary.Text = $"{layout.Monitors.Count} 个显示器 · {layout.BaselineDescription}\n{layout.CapturedAt.ToLocalTime():HH:mm:ss} · 手动快照；配置变化后请刷新";
+            return true;
         }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or ArgumentException)
         {
             summary.Text = $"读取失败，保留上次结果：{exception.Message}";
             ReadFailed?.Invoke("显示配置读取失败；请在设备诊断中重新检查后再开始画布。");
+            return false;
         }
     }
 

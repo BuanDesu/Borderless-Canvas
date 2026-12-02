@@ -2,7 +2,7 @@ using BorderlessFlatWindow.Core.Geometry;
 
 namespace BorderlessFlatWindow.Core.Canvas;
 
-public sealed record WindowPlacementPlan(PixelRect PhysicalBounds, bool IsParked);
+public sealed record WindowPlacementPlan(PixelRect PhysicalBounds, bool IsParked, string? DisplayIdentity = null, PixelRect? Clip = null);
 
 /// <summary>World positions stay unbounded by native parking. Never hide, minimize or resize a window.</summary>
 public sealed class WindowPlacementPlanner
@@ -42,8 +42,15 @@ public sealed class WindowPlacementPlanner
                 return false; // Partial windows must not leak into an adjacent monitor.
             if (visibleAreas.Any(area => Intersects(target, area))) { plan = new(target, false); return true; }
         }
-        var width = checked((int)Math.Round(world.Size.Width, MidpointRounding.AwayFromZero));
-        var height = checked((int)Math.Round(world.Size.Height, MidpointRounding.AwayFromZero));
+        return TryPark(world.Size, out plan);
+    }
+
+    public bool TryPark(SizeD physicalSize, out WindowPlacementPlan? plan)
+    {
+        plan = null;
+        if (!physicalSize.IsPositive || physicalSize.Width > CoordinateBudget || physicalSize.Height > CoordinateBudget) return false;
+        var width = (int)Math.Round(physicalSize.Width, MidpointRounding.AwayFromZero);
+        var height = (int)Math.Round(physicalSize.Height, MidpointRounding.AwayFromZero);
         if (width <= 0 || height <= 0) return false;
         var left = monitors.Min(monitor => (long)monitor.Left);
         var top = monitors.Min(monitor => (long)monitor.Top);

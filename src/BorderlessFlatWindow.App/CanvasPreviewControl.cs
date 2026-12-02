@@ -10,6 +10,7 @@ internal sealed partial class CanvasPreviewControl : Control
 {
     private readonly CanvasWorkspace workspace;
     private OverviewProjection? projection;
+    private string? projectedCanvas;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool AutoFit { get; set; } = true;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -44,16 +45,17 @@ internal sealed partial class CanvasPreviewControl : Control
             return;
         ChromeTheme.Grid(e.Graphics, ClientRectangle);
         var windows = DrawWindows();
-        if (AutoFit || projection is null) projection = OverviewProjection.Fit(windows.Select(window => window.Bounds)
+        if (AutoFit || projection is null || projectedCanvas != workspace.ActiveCanvasId) projection = OverviewProjection.Fit(windows.Select(window => window.Bounds)
             .Append(workspace.Camera.Bounds).Append(new RectD(PointD.Zero, new SizeD(1, 1))),
             new SizeD(Width, Height), padding: Math.Min(48, Math.Min(Width, Height) / 4d));
+        projectedCanvas = workspace.ActiveCanvasId;
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         for (var index = 0; index < windows.Count; index++)
         {
             var window = windows[index];
             var rect = DrawingRect(projection.ToMap(window.Bounds));
             if (rect.Width < 2 || rect.Height < 2) continue;
-            ChromeTheme.Glass(e.Graphics, rect, ChromeTheme.Candy[index % ChromeTheme.Candy.Length], window.Id == ActiveWindowId);
+            ChromeTheme.Glass(e.Graphics, rect, ChromeTheme.Accents[index % ChromeTheme.Accents.Length], window.Id == ActiveWindowId);
             TextRenderer.DrawText(e.Graphics, window.Title, Font,
                 Rectangle.Round(rect), ChromeTheme.Text, TextFormatFlags.HorizontalCenter
                 | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
@@ -92,6 +94,7 @@ internal sealed partial class CanvasPreviewControl : Control
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
+        if ((ModifierKeys & (Keys.Control | Keys.Alt)) != (Keys.Control | Keys.Alt)) return;
         var delta = -e.Delta;
         CameraPanRequested?.Invoke((ModifierKeys & Keys.Shift) != 0 ? new(delta, 0) : new(0, delta));
     }
@@ -100,7 +103,7 @@ internal sealed partial class CanvasPreviewControl : Control
         (float)rect.Size.Width, (float)rect.Size.Height);
 
     private IReadOnlyList<CanvasWindow> DrawWindows() =>
-        workspace.Windows.OrderBy(window => window.Id == ActiveWindowId).ToArray();
+        workspace.Windows.Where(window => window.CanvasId == workspace.ActiveCanvasId).OrderBy(window => window.Id == ActiveWindowId).ToArray();
 
 
 }

@@ -5,10 +5,12 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>Assets/Borderless.ico</ApplicationIcon>
+    <Product>斐波那契构图</Product>
+    <AssemblyTitle>斐波那契构图</AssemblyTitle>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../BorderlessFlatWindow.Presentation/BorderlessFlatWindow.Presentation.csproj" />
-    <EmbeddedResource Include="Assets/Borderless.ico" />
+    <EmbeddedResource Include="Assets/*.ico" />
     <EmbeddedResource Include="Assets/Fonts/*.ttf" />
     <EmbeddedResource Include="Assets/*.svg" />
     <Content Include="Assets/Licenses/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

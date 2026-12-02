@@ -21,6 +21,8 @@ public sealed record WindowObservation
     public bool IsAlive { get; init; }
     public bool MetadataAvailable { get; init; }
     public bool IsVisible { get; init; }
+    public bool? IsEnabled { get; init; }
+    public bool? HasCaption { get; init; }
     public bool IsChildWindow { get; init; }
     public bool IsToolWindow { get; init; }
     public bool IsMinimized { get; init; }

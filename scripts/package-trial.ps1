@@ -2,6 +2,7 @@ param(
     [string]$OutputDirectory,
     [switch]$SelfContained,
     [ValidatePattern('^10\.0\.\d+$')][string]$RuntimeVersion,
+    [switch]$CompileOnly,
     [switch]$NativeChecks,
     [switch]$NativeOverviewChecks,
     [switch]$NativeBackdropChecks
@@ -9,11 +10,15 @@ param(
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
 if ($RuntimeVersion -and !$SelfContained) { throw 'RuntimeVersion is available only with -SelfContained.' }
+if ($CompileOnly -and ($NativeChecks -or $NativeOverviewChecks -or $NativeBackdropChecks)) {
+    throw 'CompileOnly cannot be combined with runtime checks.'
+}
 Push-Location $taskRoot
 try {
-    # Check the same sources before publishing. Native checks require an interactive Windows desktop.
-    & (Join-Path $PSScriptRoot 'check.ps1') -Configuration Release -SmokeUi -NativeChecks:$NativeChecks -NativeOverviewChecks:$NativeOverviewChecks -NativeBackdropChecks:$NativeBackdropChecks
-    if ($LASTEXITCODE -ne 0) { throw "Trial checks failed: $LASTEXITCODE" }
+    if (!$CompileOnly) {
+        & (Join-Path $PSScriptRoot 'check.ps1') -Configuration Release -SmokeUi -NativeChecks:$NativeChecks -NativeOverviewChecks:$NativeOverviewChecks -NativeBackdropChecks:$NativeBackdropChecks
+        if ($LASTEXITCODE -ne 0) { throw "Trial checks failed: $LASTEXITCODE" }
+    }
     $revision = (git rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the source revision.' }
     $dirty = [bool](git status --porcelain --untracked-files=no)
@@ -130,7 +135,7 @@ try {
         builtAtUtc = [DateTime]::UtcNow.ToString('O'); platform = 'win-x64'; frameworkDependent = !$SelfContained.IsPresent
         deployment = $(if ($SelfContained) { 'self-contained' } else { 'framework-dependent' })
         requiredRuntime = $(if ($SelfContained) { $null } else { 'Microsoft.WindowsDesktop.App 10.0 x64' })
-        bundledFrameworks = $runtimeFrameworks; sdk = $sdkVersion
+        bundledFrameworks = $runtimeFrameworks; sdk = $sdkVersion; compileOnly = [bool]$CompileOnly
         portableChecksRun = $portableChecksRun
         nativeChecksRun = [bool]$NativeChecks; nativeOverviewChecksRun = [bool]$NativeOverviewChecks; nativeBackdropChecksRun = [bool]$NativeBackdropChecks; files = $files
     }

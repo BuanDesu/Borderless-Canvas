@@ -1,15 +1,53 @@
-param([Parameter(Mandatory)][string]$Directory, [switch]$Publish)
+param([Parameter(Mandatory)][string]$Directory, [switch]$Publish, [switch]$NotesOnly)
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
 $repository = 'BuanDesu/Borderless-Canvas'
 $repositoryId = 1435936136
 $package = [IO.Path]::GetFullPath($Directory)
 $archive = "$package.zip"
-& (Join-Path $PSScriptRoot 'verify-trial.ps1') -Directory $package -Archive $archive -RequireClean -RejectLocalBuildPaths
-$manifest = Get-Content -Raw -LiteralPath (Join-Path $package 'manifest.json') | ConvertFrom-Json
-$version = $manifest.applicationVersion
-if ($version -notmatch '^\d+\.\d+\.\d+-[0-9A-Za-z.-]+$' -or $manifest.frameworkDependent -or !$manifest.portableChecksRun -or !$manifest.nativeChecksRun -or !$manifest.nativeOverviewChecksRun) { throw 'Publish only a fully checked self-contained prerelease.' }
+if ($NotesOnly -and $Publish) { throw 'Choose either local notes or publication.' }
+$verified = & (Join-Path $PSScriptRoot 'verify-trial.ps1') -Directory $package -Archive $archive -RequireClean:(!$NotesOnly) -RejectLocalBuildPaths
+$sourceRevision = $verified.Source
+$version = $verified.Version
+if ($version -notmatch '^\d+\.\d+\.\d+-[0-9A-Za-z.-]+$') { throw 'This entry point publishes prereleases only.' }
 $tag = "v$version"
+$digest = $verified.ArchiveSha256.ToLowerInvariant()
+
+function Read-VersionChanges([string]$Changelog, [string]$Version) {
+    $heading = '(?m)^##[ \t]+' + [regex]::Escape($Version) + '[ \t]*\r?$'
+    $sections = [regex]::Matches($Changelog, $heading)
+    if ($sections.Count -ne 1) { throw 'The version must have one matching changelog section.' }
+    $section = $sections[0]
+    $remainder = $Changelog.Substring($section.Index + $section.Length)
+    $next = [regex]::Match($remainder, '(?m)^##[ \t]+')
+    $changes = if ($next.Success) { $remainder.Substring(0, $next.Index).Trim() } else { $remainder.Trim() }
+    if (!$changes) { throw 'The changelog section has no release notes.' }
+    return $changes
+}
+
+function Format-PreviewNotes([string]$Changes, [string]$Evidence) {
+    return @"
+Windows x64 便携试用版 **$version**。完整解压 ZIP 后运行 Start.cmd。包内含运行环境和独立恢复工具 Recover.cmd。
+
+$Changes
+
+来源提交：$sourceRevision
+SHA-256：$digest
+
+$Evidence
+"@
+}
+
+if ($NotesOnly) {
+    $changes = Read-VersionChanges (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $taskRoot 'CHANGELOG.md')) $version
+    $build = if ($verified.Clean) { '清洁来源' } else { '工作树试用构建' }
+    Format-PreviewNotes $changes "本地说明预览（$build）。发布证据以验收清单为准。"
+    return
+}
+
+if (!$verified.SelfContained -or !$verified.ReleaseChecksRun) {
+    throw 'Publish only a fully checked portable preview.'
+}
 $receipt = Join-Path $taskRoot ".local/release-publish/$tag"
 New-Item -ItemType Directory -Path $receipt -Force | Out-Null
 function Read-GitHub([string]$Endpoint) {
@@ -38,11 +76,22 @@ function Read-Release {
     if ($items.Count) { return $items[0] }
     return $null
 }
+function Assert-ReleaseIdentity($Release) {
+    if (!$Release -or !$Release.prerelease -or $Release.tag_name -cne $tag) {
+        throw 'Release must be a prerelease for the expected tag.'
+    }
+    $sourceLines = [regex]::Matches([string]$Release.body, '(?m)^来源提交：[ \t]*([^\r\n]+?)[ \t]*\r?$')
+    $hashLines = [regex]::Matches([string]$Release.body, '(?m)^SHA-256：[ \t]*([^\r\n]+?)[ \t]*\r?$')
+    if ($sourceLines.Count -ne 1 -or $sourceLines[0].Groups[1].Value -ne $sourceRevision -or
+        $hashLines.Count -ne 1 -or $hashLines[0].Groups[1].Value -ne $digest) {
+        throw 'Release notes must identify the verified source and ZIP SHA-256.'
+    }
+}
 Push-Location $taskRoot
 try {
     Read-Repository | Out-Null
     $head = Git-Command @('rev-parse','HEAD')
-    if ($head -ne $manifest.sourceRevision -or (Git-Command @('status','--porcelain','--untracked-files=no'))) { throw 'The package must match clean current source.' }
+    if ($head -ne $sourceRevision -or (Git-Command @('status','--porcelain','--untracked-files=no'))) { throw 'The package must match clean current source.' }
     if (([xml](Get-Content -Raw -LiteralPath Version.props)).Project.PropertyGroup.Version -ne $version) { throw 'Version.props differs from the package.' }
     if ((Read-GitHub 'branches/main').commit.sha -ne $head) { throw 'Remote main differs from the package source.' }
     $runs = @((Read-GitHub "actions/runs?head_sha=$head&per_page=100").workflow_runs)
@@ -75,18 +124,8 @@ try {
     } else { Copy-Item -LiteralPath $archive -Destination $upload }
     $checksum = "$upload.sha256"
     [IO.File]::WriteAllText($checksum, "$digest  $([IO.Path]::GetFileName($upload))`n", [Text.Encoding]::ASCII)
-    $notes = @"
-Windows x64 自包含便携预发行版 **$version**。下载 ZIP 并完整解压，运行 Start.cmd；内含 .NET 运行环境和独立 Recover.cmd。Source code 归档不是便携程序。
-
-新增工作区窗口布局：在总览点击“+”确认保存成员和布局；点击卡片“打开并复原”，优先复用已有窗口，仅按需启动缺失的受支持本地 EXE。右击卡片可更新快照或编辑成员/启动项。明确选择只在当前管理器会话有效，所选窗口消失后要求重新选择，不自动改绑或启动替代实例。
-
-这不是任意软件会话备份，不能恢复未保存内容或所有浏览器标签。30 秒只是调度时检查就绪/核验的期限，不会强制中断同步 File.Exists、Process.Start 或原生调用。代表性第三方程序、多文档/单实例、真实设备和长期运行仍有未测范围。
-
-本包通过模型、存储、启动器、包校验、原生窗口与总览检查；工作区界面集成由引用产品源码的检查宿主验证。另检查实际 App 加载包内 CoreCLR/host/WPF 及独立恢复入口。正式 App 在隔离桌面成功启动，但自动化在调用保存控件时失败，尚未完成正式 App 保存、重启、复原全流程验收。物理设备、多屏/混合 DPI、特殊窗口、干净系统与长期资源的完整验收仍未完成。更新前请暂停并恢复窗口、退出，再解压到新目录。
-
-来源提交：$head
-SHA-256：$digest
-"@
+    $changes = Read-VersionChanges (Git-Command @('show', "${head}:CHANGELOG.md")) $version
+    $notes = Format-PreviewNotes $changes '已核验对应提交的 CI、便携包及原生检查。物理设备与第三方窗口的完整运行效果仍需人工验收。'
     $notesPath = Join-Path $receipt 'notes.md'
     [IO.File]::WriteAllText($notesPath, $notes, [Text.Encoding]::UTF8)
     $release = Read-Release
@@ -96,7 +135,7 @@ SHA-256：$digest
         if ($LASTEXITCODE -ne 0) { throw 'Draft creation failed; inspect state before retrying.' }
         $release = Read-Release
     }
-    if (!$release.prerelease -or !$release.body.Contains($head) -or !$release.body.Contains($digest)) { throw 'Existing release does not match this checked package.' }
+    Assert-ReleaseIdentity $release
     $paths = @($upload,$checksum)
     $expected = @($paths | ForEach-Object { [IO.Path]::GetFileName($_) })
     if (@($release.assets | Where-Object { $_.name -notin $expected }).Count) { throw 'Unexpected release assets; do not overwrite.' }

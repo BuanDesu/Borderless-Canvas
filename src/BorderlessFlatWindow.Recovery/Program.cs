@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BorderlessFlatWindow.Application.Recovery;
+using BorderlessFlatWindow.Core;
 using BorderlessFlatWindow.Windows.Recovery;
 
 namespace BorderlessFlatWindow.Recovery;
@@ -11,7 +12,8 @@ internal static class Program
     {
         if (args.Contains("--help", StringComparer.Ordinal))
         {
-            Console.WriteLine("BorderlessFlatWindow.Recovery [--inspect] [--journal <path>]\nWithout --inspect, restores only verified marked windows. Exit: 0 complete, 2 pending, 1 error.");
+            Console.WriteLine(ProductBrand.RecoveryTitle);
+            Console.WriteLine("BorderlessFlatWindow.Recovery [--inspect] [--journal <path>]\n--inspect 仅检查日志。退出码：0 完成，2 有待恢复窗口，1 出错。");
             return 0;
         }
         try

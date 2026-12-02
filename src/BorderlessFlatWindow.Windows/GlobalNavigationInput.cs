@@ -25,9 +25,10 @@ public sealed partial class GlobalNavigationInput : IDisposable
     private const uint CommandMessage = 0x8001;
     private const int EscapeId = 0x4BF1, OverviewId = 0x4BF4;
     private readonly ConcurrentQueue<Action> commands = new();
-    private readonly ConcurrentQueue<TimedNavigationInput> inputs = new();
+    private readonly object inputSync = new();
+    private readonly Queue<TimedNavigationInput> inputs = new();
+    private TimedNavigationInput? pendingCrosshairMotion;
     private readonly NavigationInputGate gate = new();
-    private readonly WindowCycleWheel cycleWheel = new();
     private readonly DesktopNavigationPolicy automatic = new();
     private readonly DesktopContextClick contextClick = new();
     private static readonly nuint ContextClickTag = 0x42465743;
@@ -48,12 +49,16 @@ public sealed partial class GlobalNavigationInput : IDisposable
     private bool tabHeld, tabCaptured;
     private readonly HashSet<uint> capturedKeys = [];
     private nuint timer;
-    private int wakePending, wakeDirty, wakeAwaitingDrain, overflow, stopping;
+    private int wakePending, wakeDirty, wakeAwaitingDrain, overflow, stopping, applicationWheelAllowed;
     private long lastWakePost;
     private long heartbeat = Environment.TickCount64;
     private bool available, escapeRegistered, disposed;
     private string lastExitReason = "尚未退出导航。";
     public string LastExitReason => Volatile.Read(ref lastExitReason);
+    private string? firstInputFault;
+    private long lastEscapeAt;
+    public long LastEscapeAt => Volatile.Read(ref lastEscapeAt);
+    public string? FirstInputFault => Volatile.Read(ref firstInputFault);
     private readonly BorderlessFlatWindow.Core.Canvas.OverviewInputSession overviewInput = new();
     private long overviewSequence;
     private bool overviewOpen => overviewInput.IsOpen;
@@ -97,25 +102,28 @@ public sealed partial class GlobalNavigationInput : IDisposable
     }
     private void BeginOverviewCore(long generation)
     {
-        if (overviewInput.Begin(generation, ForegroundWindow)) Leave("总览中，导航已暂停。");
+        if (overviewInput.Begin(generation, ForegroundWindow)) { Leave("总览中，导航已暂停。"); SynchronizeCanvasCommands(); }
     }
     public void EndOverview(long generation) => Post(() =>
     {
-        if (overviewInput.Close(generation)) Leave("总览已关闭；可再次切换导航，Esc 退出。");
+        if (overviewInput.Close(generation)) { Leave("总览已关闭；可再次切换导航，Esc 退出。"); SynchronizeCanvasCommands(); }
     });
     public void SetAvailable(bool value) => Post(() =>
     {
         var changed = available != value;
         available = value;
-        if (!value) { pendingCrosshair = false; edgeMotion.Reset(); }
+        if (!value) { pendingCrosshair = false; CancelThrow(); CancelOperationInput(); }
+        if (changed) SynchronizeCanvasCommands();
         if (value && changed)
         {
+            Volatile.Write(ref firstInputFault, null);
             automatic.Resume();
-            if (!ReestablishInputHooks()) return;
+            if (!ReestablishInputHooks()) { SynchronizeCanvasCommands(); return; }
         }
         if (!value && (overviewInput.Close(overviewInput.Generation) || gate.Active || touchEnabled)) Leave("画布未运行，导航已退出。");
         else if (changed) Publish(gate.Active, State.Registered, State.Hotkey, value ? "画布输入已就绪；移至桌面空白处自动导航。" : "画布输入已暂停。");
     });
+    public void SetApplicationWheelAvailable(bool value) => Volatile.Write(ref applicationWheelAllowed, value ? 1 : 0);
     public void Exit() => Post(() => { automatic.Suspend(); Leave("已退出导航；进入应用窗口后可再次自动导航。"); });
     public void Configure(NavigationInputOptions options)
     {
@@ -126,14 +134,20 @@ public sealed partial class GlobalNavigationInput : IDisposable
     {
         Volatile.Write(ref heartbeat, InputTime); Interlocked.Exchange(ref wakeDirty, 0);
         Interlocked.Exchange(ref wakeAwaitingDrain, 0); Interlocked.Exchange(ref wakePending, 0);
-        var result = new List<TimedNavigationInput>();
-        if (Interlocked.Exchange(ref overflow, 0) != 0)
+        lock (inputSync)
         {
-            while (inputs.TryDequeue(out _)) { }
-            return [new(new(NavigationInputKind.Fault, PointD.Zero), DateTimeOffset.UtcNow)];
+            if (Interlocked.Exchange(ref overflow, 0) != 0)
+            {
+                inputs.Clear();
+                pendingCrosshairMotion = null;
+                return [new(new(NavigationInputKind.Fault, PointD.Zero), DateTimeOffset.UtcNow)];
+            }
+            var result = new List<TimedNavigationInput>(inputs.Count + (pendingCrosshairMotion is null ? 0 : 1));
+            while (inputs.TryDequeue(out var input)) result.Add(input);
+            if (pendingCrosshairMotion is { } motion) result.Add(motion);
+            pendingCrosshairMotion = null;
+            return result;
         }
-        for (var count = 0; count < 256 && inputs.TryDequeue(out var input); count++) result.Add(input);
-        return result;
     }
     public void Heartbeat() => Volatile.Write(ref heartbeat, InputTime);
 
@@ -164,10 +178,11 @@ public sealed partial class GlobalNavigationInput : IDisposable
                 if (result == 0) break;
                 if (result < 0) throw new Win32Exception(Marshal.GetLastPInvokeError());
                 if (message.MessageId == CommandMessage) while (commands.TryDequeue(out var command)) command();
+                else if (message.MessageId == 0x312 && RouteCanvasHotkey((int)message.WParam)) { }
                 else if (message.MessageId == 0x312 && message.WParam == EscapeId) { automatic.Suspend(); Leave("Esc 已退出导航；应用恢复正常鼠标交互。"); }
                 else if (message.MessageId == 0x312 && message.WParam == OverviewId)
                 {
-                    if (available || overviewOpen) { Leave("切换空间总览，导航已退出。"); Queue(new(NavigationInputKind.Overview, PointD.Zero)); }
+                    if (available || overviewOpen) { var anchor = PointerAnchor(); Leave("切换空间总览，导航已退出。"); Queue(new(NavigationInputKind.Overview, PointD.Zero, ScreenAnchor: anchor)); }
                 }
                 else if (message.MessageId == 0x312 && message.WParam == CrosshairId) ToggleCrosshairCore();
                 else if (message.MessageId == 0x312 && message.WParam == PinId) QueueFocusedPin();
@@ -184,7 +199,7 @@ public sealed partial class GlobalNavigationInput : IDisposable
             if (!ready.IsSet) startupError = exception;
             available = false; Leave($"导航输入停止：{exception.Message}");
             Publish(false, false, State.Hotkey, $"导航输入停止：{exception.Message}");
-            Queue(new(NavigationInputKind.Fault, PointD.Zero));
+            QueueFault("导航输入消息循环停止。");
         }
         finally
         {
@@ -201,9 +216,9 @@ public sealed partial class GlobalNavigationInput : IDisposable
     }
     private void Leave(string message)
     {
+        CancelThrow();
+        CancelOperationInput();
         DisposeTouchReceivers();
-        edgeMotion.Reset();
-        cycleWheel.Reset();
         pendingCrosshair = false;
         if (gate.Active || touchEnabled || crosshair || clipOwned) Volatile.Write(ref lastExitReason, message);
         ReleasePointerCapture();
@@ -216,6 +231,9 @@ public sealed partial class GlobalNavigationInput : IDisposable
     private void MaintainInput()
     {
         RetryInputWake();
+        RefreshCommandScope();
+        CheckThrow();
+        CheckOperationInput();
         RefreshTouchReceivers();
         TryPendingCrosshair();
         CheckRelativeSource();
@@ -223,7 +241,7 @@ public sealed partial class GlobalNavigationInput : IDisposable
         if ((gate.Active || touchEnabled) && InputTime - Volatile.Read(ref heartbeat) > 1800)
         {
             available = false; Leave("界面响应超时，导航已自动退出。");
-            Queue(new(NavigationInputKind.Fault, PointD.Zero));
+            QueueFault("界面未在输入看门狗期限内响应。");
         }
         else if (GetPointer(out var pointer)) UpdateAutomatic(pointer);
     }
@@ -250,16 +268,54 @@ public sealed partial class GlobalNavigationInput : IDisposable
         catch (InvalidOperationException)
         { Interlocked.Exchange(ref wakeAwaitingDrain, 0); Interlocked.Exchange(ref wakePending, 0); } // Failed delivery cannot acknowledge future input.
     }
-    private void Queue(NavigationInput input)
+    private bool Queue(NavigationInput input, bool passThroughWhenFull = false)
     {
-        if (inputs.Count >= 256)
+        var at = DateTimeOffset.UtcNow;
+        var room = false;
+        lock (inputSync)
         {
+            // A crossing can suspend UI drain while the mouse still emits raw
+            // samples. Merge only consecutive motion from the same capture.
+            if (pendingCrosshairMotion is { } prior && input.Kind == prior.Input.Kind
+                && input.ScreenAnchor == prior.Input.ScreenAnchor && at >= prior.At && at - prior.At < TimeSpan.FromMilliseconds(250)
+                && (input.Kind is NavigationInputKind.CameraDelta or NavigationInputKind.SwapTargetMove
+                    || input.Kind is NavigationInputKind.ThrowMove or NavigationInputKind.OperationWheelMove
+                        && input.TargetIdentity == prior.Input.TargetIdentity))
+            {
+                pendingCrosshairMotion = prior with { At = at, Input = input.Kind == NavigationInputKind.CameraDelta
+                    ? input with { Position = prior.Input.Position + input.Position } : input };
+                room = true;
+            }
+            else if (inputs.Count + (pendingCrosshairMotion is null ? 0 : 1) < 256)
+            {
+                if (pendingCrosshairMotion is { } pending) inputs.Enqueue(pending);
+                var packet = new TimedNavigationInput(input, at, System.Diagnostics.Stopwatch.GetTimestamp());
+                pendingCrosshairMotion = input.Kind is NavigationInputKind.CameraDelta or NavigationInputKind.ThrowMove
+                    or NavigationInputKind.OperationWheelMove or NavigationInputKind.SwapTargetMove ? packet : null;
+                if (pendingCrosshairMotion is null) inputs.Enqueue(packet);
+                room = true;
+            }
+            else if (!passThroughWhenFull)
+            {
+                RecordInputFault("待消费的输入达到队列上限。");
+                Interlocked.Exchange(ref overflow, 1);
+            }
+        }
+        if (!room)
+        {
+            if (passThroughWhenFull) return false;
             ReleasePointerCapture(); mode = NavigationMode.Inactive;
             gate.Exit(); if (escapeRegistered) ReleaseModeKeys();
-            Interlocked.Exchange(ref overflow, 1);
-            Publish(false, State.Registered, State.Hotkey, "输入积压，导航已退出并请求暂停恢复。"); return;
+            Publish(false, State.Registered, State.Hotkey, "输入积压，导航已退出并请求暂停恢复。"); return false;
         }
-        inputs.Enqueue(new(input, DateTimeOffset.UtcNow, System.Diagnostics.Stopwatch.GetTimestamp())); Wake();
+        Wake();
+        return true;
+    }
+    private void RecordInputFault(string reason) => Interlocked.CompareExchange(ref firstInputFault, reason, null);
+    private void QueueFault(string reason)
+    {
+        RecordInputFault(reason);
+        Queue(new(NavigationInputKind.Fault, PointD.Zero));
     }
     private nint MouseCallback(int code, nuint message, nint data)
     {
@@ -272,6 +328,7 @@ public sealed partial class GlobalNavigationInput : IDisposable
         }
         catch (Exception)
         {
+            RecordInputFault("鼠标钩子回调异常。");
             ReleasePointerCapture(); mode = NavigationMode.Inactive;
             gate.Exit(); if (escapeRegistered) ReleaseModeKeys();
             Interlocked.Exchange(ref overflow, 1);
@@ -281,7 +338,20 @@ public sealed partial class GlobalNavigationInput : IDisposable
     }
     private bool RouteMouse(nuint message, MouseInput input)
     {
-        if (touchEnabled && message is 0x20A or 0x20E) touchHookSeen++;
+        if ((input.Flags & 1) != 0 && (input.Extra == ThrowClickTag || input.Extra == ThrowClickTag + 1))
+            return RouteThrowClickReplay(message, input);
+        if ((input.Flags & 1) != 0 && input.Extra is MirrorClickTag or MirrorClickEndTag)
+            return RouteMirrorReplay(message, input.Point, input.Extra == MirrorClickEndTag);
+        if ((input.Flags & 1) == 0 && RouteOperationHardware(message, input.Point)) return true;
+        if ((input.Flags & 1) == 0 && RouteThrowHardware(message, input.Point)) return true;
+        if (message == 0x200 && throwPress is not null) return false;
+        if (message is 0x20A or 0x20E) return RouteWheel(input, message == 0x20E);
+        if ((input.Flags & 1) == 0 && RouteMirrorHardware(message, input)) return true;
+        if ((input.Flags & 1) == 0)
+        {
+            if (message == 0x201) RememberPrimaryPress(input.Point);
+            else if (message == 0x202) RememberPrimaryRelease(input.Point);
+        }
         var ownContextPair = (input.Flags & 1) != 0 && input.Extra == ContextClickTag;
         if (touchEnabled && !ownContextPair && message == 0x204) touchRightHookDown++;
         if (touchEnabled && !ownContextPair && message == 0x205) touchRightHookUp++;
@@ -295,8 +365,6 @@ public sealed partial class GlobalNavigationInput : IDisposable
             0x202 => NavigationInputKind.LeftUp,
             0x204 => NavigationInputKind.RightDown,
             0x205 => NavigationInputKind.RightUp,
-            0x20A => NavigationInputKind.Wheel,
-            0x20E => NavigationInputKind.HorizontalWheel,
             _ => null
         };
         if (kind is { } inputKind)
@@ -315,23 +383,19 @@ public sealed partial class GlobalNavigationInput : IDisposable
                 if (BeginTouchDesktopContext(inputKind, input.Point)) return true;
                 ObserveTouchDesktopContext(inputKind, input.Point);
                 if (inputKind is NavigationInputKind.LeftUp or NavigationInputKind.RightUp && gate.Route(inputKind).Suppress) return true;
-                return RouteTouchWheel(inputKind, input);
+                return false;
             }
-            if (!crosshair && inputKind == NavigationInputKind.Move)
-                edgeMotion.ConstrainToPointer(new(input.Point.X, input.Point.Y), pointerScreens, gate.Options);
-            if (inputKind is NavigationInputKind.LeftDown or NavigationInputKind.RightDown) edgeMotion.Reset();
             if (inputKind == NavigationInputKind.Move && ConsumeCrosshairMove(input.Point)) return true;
             if (inputKind != NavigationInputKind.Move) contextGeneration++;
             // A low-level callback can precede or follow the async button state.
             // Do not mistake this very down for a drag that began in another app.
             var physicalHeld = Down(1) && inputKind != NavigationInputKind.LeftDown || Down(2) && inputKind != NavigationInputKind.RightDown;
-            UpdateAutomatic(input.Point, physicalHeld);
-            var shift = inputKind == NavigationInputKind.Wheel && Down(0x10);
-            var control = inputKind == NavigationInputKind.Wheel && Down(0x11);
-            var route = control && gate.Active ? (Suppress: true, Queue: true) : gate.Route(inputKind, shift);
-            if (inputKind is NavigationInputKind.Wheel or NavigationInputKind.HorizontalWheel && !control) cycleWheel.Reset();
-            automatic.ObserveButton(inputKind, route.Suppress);
             var desktop = IsDesktop(input.Point);
+            UpdateAutomatic(input.Point, physicalHeld, desktop);
+            if (inputKind == NavigationInputKind.LeftDown && ThrowChord && !gate.HasHeldButtons && !crosshair)
+            { automatic.ObserveButton(inputKind, false); return false; }
+            var route = gate.Route(inputKind);
+            automatic.ObserveButton(inputKind, route.Suppress);
             if (inputKind == NavigationInputKind.RightDown) contextTarget = desktop && nativeInput ? WindowFromPoint(input.Point) : 0;
             if (contextClick.Accept(inputKind, new(input.Point.X, input.Point.Y), route.Suppress && gate.Active, desktop,
                 Math.Max(GetSystemMetrics(68), GetSystemMetrics(69))))
@@ -342,27 +406,71 @@ public sealed partial class GlobalNavigationInput : IDisposable
             }
             if (route.Queue)
             {
-                var delta = (int)unchecked((short)(input.Data >> 16));
-                if (control)
-                {
-                    delta = cycleWheel.Add(delta, InputTime) * 120;
-                    if (delta == 0) return route.Suppress;
-                }
-                Queue(new(control ? NavigationInputKind.CycleWindow : inputKind, new(input.Point.X, input.Point.Y), delta, shift));
+                var point = new PointD(input.Point.X, input.Point.Y);
+                Queue(new(inputKind, point, ScreenAnchor: point));
             }
             if (route.Suppress) return true;
         }
         return false;
     }
-    private void UpdateAutomatic(Point pointer, bool? physicalHeld = null)
+    private bool WheelChord => Down(0x11) && Down(0x12) && !Down(0x5B) && !Down(0x5C);
+    private bool RouteWheel(MouseInput input, bool nativeHorizontal)
+    {
+        if (touchEnabled) touchHookSeen++;
+        var delta = (int)unchecked((short)(input.Data >> 16));
+        var shift = Down(0x10);
+        if (!QueueCanvasWheel(input.Point, delta, nativeHorizontal, shift)) return false;
+        if (touchEnabled)
+        {
+            touchHookPackets++;
+            Volatile.Write(ref touchRouteStatus, "已接管");
+        }
+        return true;
+    }
+    private bool QueueCanvasWheel(Point physical, int delta, bool nativeHorizontal, bool shift)
+    {
+        if (!available || Volatile.Read(ref applicationWheelAllowed) == 0 || overviewOpen || gate.HasHeldButtons
+            || throwPress is not null || HasActiveOperationWheel || Down(1) || Down(2) || Down(4) || Down(5) || Down(6) || !WheelChord || MenuActive()
+            || delta == 0 || nativeHorizontal && !shift || (shift ? !gate.Options.HorizontalWheel : !gate.Options.VerticalWheel)
+            || InputTime - Volatile.Read(ref heartbeat) > 1800
+            || !pointerScreens.Any(screen => Contains(screen, physical)))
+            return false;
+        if (nativeInput && (!NativeAllowsCanvasGesture() || !crosshair
+            && !(touchEnabled ? TouchTarget(physical) : IsDesktop(physical) || IsOrdinaryApplicationAt(physical) || IsCanvasMirrorAt(physical))))
+            return false;
+        var point = new PointD(physical.X, physical.Y);
+        var anchor = crosshair ? new PointD(pointerBefore.X, pointerBefore.Y) : point;
+        var kind = nativeHorizontal ? NavigationInputKind.HorizontalWheel : NavigationInputKind.Wheel;
+        if (!Queue(new(kind, point, delta, shift, ScreenAnchor: anchor), passThroughWhenFull: true)) return false;
+        if (touchEnabled) { if (shift) touchHorizontalPackets++; else touchVerticalPackets++; }
+        return true;
+    }
+    private static bool NativeAllowsCanvasGesture()
+    {
+        var state = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
+        if (!GetGUIThreadInfo(0, ref state) || (state.Flags & 0x1E) != 0 || state.Capture != 0) return false;
+        var owner = state.Active != 0 ? GetWindow(state.Active, 4) : 0; // GW_OWNER
+        return owner == 0 || IsWindowEnabled(owner);
+    }
+    private static bool IsOrdinaryApplicationAt(Point point)
+    {
+        var underPointer = WindowFromPoint(point);
+        var root = underPointer == 0 ? 0 : GetAncestor(underPointer, 2); // GA_ROOT
+        if (root == 0 || !IsWindowEnabled(root) || GetWindow(root, 4) != 0) return false;
+        if (GetWindowThreadProcessId(root, out var process) == 0 || process == (uint)Environment.ProcessId) return false;
+        var name = new StringBuilder(128);
+        return GetClassName(root, name, name.Capacity) != 0
+            && name.ToString() is not ("Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "#32768" or "#32770");
+    }
+    private void UpdateAutomatic(Point pointer, bool? physicalHeld = null, bool? overDesktop = null)
     {
         if (touchEnabled || crosshair) return;
-        var enter = automatic.ShouldNavigate(IsDesktop(pointer) && !MenuActive(), available, overviewOpen, gate.HasHeldButtons, physicalHeld ?? (Down(1) || Down(2)));
+        var enter = automatic.ShouldNavigate((overDesktop ?? IsDesktop(pointer)) && !MenuActive(), available, overviewOpen, gate.HasHeldButtons, physicalHeld ?? (Down(1) || Down(2)));
         if (enter && !gate.Active && gate.TryEnter(false))
         {
             mode = NavigationMode.Desktop;
             Volatile.Write(ref heartbeat, InputTime);
-            Publish(true, State.Registered, State.Hotkey, "桌面导航 · 滚轮纵移 / Shift 横移 / 双键拖动 / Ctrl+滚轮轮选 / Tab 总览");
+            Publish(true, State.Registered, State.Hotkey, "桌面导航 · Ctrl+Alt+滚轮平移 · 加 Shift 横移 · 双键拖动 · Tab 总览");
         }
         else if (!enter && gate.Active) Leave("应用交互 · 移至桌面空白处自动导航");
     }
@@ -371,6 +479,7 @@ public sealed partial class GlobalNavigationInput : IDisposable
         var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
         return GetGUIThreadInfo(0, ref info) && (info.Flags & 0x1C) != 0;
     }
+    private PointD? PointerAnchor() => GetPointer(out var point) ? new PointD(point.X, point.Y) : null;
     private void RestoreDesktopContextClick(nint target, Point released, long generation)
     {
         if (generation != contextGeneration || !gate.Active || !available || overviewOpen || target == 0 || Down(1) || Down(2)
@@ -412,14 +521,24 @@ public sealed partial class GlobalNavigationInput : IDisposable
             var key = unchecked((uint)Marshal.ReadInt32(data));
             if (RouteKeyboard(message, key)) return 1;
         }
-        catch (Exception) { available = false; Leave("键盘输入异常，已暂停导航。"); Queue(new(NavigationInputKind.Fault, PointD.Zero)); }
+        catch (Exception) { available = false; Leave("键盘输入异常，已暂停导航。"); QueueFault("键盘钩子回调异常。"); }
         return CallNextHookEx(0, code, message, data);
     }
     private bool RouteKeyboard(nuint message, uint key)
     {
         var up = message is 0x101 or 0x105;
-        if (!up && key is 0x11 or 0x12 or 0xA2 or 0xA3 or 0xA4 or 0xA5 or 0x5B or 0x5C) edgeMotion.Reset();
-        if (up && key is 0x11 or 0xA2 or 0xA3) cycleWheel.Reset();
+        if (!up && scopedCommandsAllowed && !CanKeepCanvasCommands())
+        { ReleaseCanvasCommands(); scopedCommandsAllowed = false; }
+        if (!up && key == 0x1B) Volatile.Write(ref lastEscapeAt, Environment.TickCount64);
+        if (!up && key == 0x1B && CancelOperationInput()) { capturedKeys.Add(key); return true; }
+        if (throwPress is not null && (up && key is 0x11 or 0x12 or 0xA2 or 0xA3 or 0xA4 or 0xA5
+            || !up && key == 0x1B))
+        {
+            var escape = key == 0x1B && HasActiveThrow;
+            CancelThrow();
+            if (escape) { capturedKeys.Add(key); return true; }
+        }
+        if (touchEnabled) RefreshTouchWheelChord(key, up);
         if (ConsumePinMenuEnter(key, up)) return true;
         if (!up && (crosshair || touchEnabled) && key == 0x1B) { capturedKeys.Add(key); automatic.Suspend(); Leave(crosshair ? "已退出准星模式，鼠标恢复自由移动。" : "已退出触控导航，鼠标恢复应用交互。"); return true; }
         if (!up && crosshair && (key is 0x5B or 0x5C || key == 9 && Down(0x12))) Leave("已退出准星模式，鼠标恢复自由移动。");
@@ -448,7 +567,7 @@ public sealed partial class GlobalNavigationInput : IDisposable
                     overviewOpen, Down(0x11), Down(0x12), Down(0x5B) || Down(0x5C)) && !gate.HasHeldButtons)
                 {
                     tabCaptured = true; BeginOverviewCore(Interlocked.Increment(ref overviewSequence));
-                    Queue(new(NavigationInputKind.Overview, PointD.Zero)); return true;
+                    Queue(new(NavigationInputKind.Overview, PointD.Zero, ScreenAnchor: new PointD(pointer.X, pointer.Y))); return true;
                 }
             }
             else if (tabCaptured) return true;
@@ -464,7 +583,7 @@ public sealed partial class GlobalNavigationInput : IDisposable
             {
                 capturedKeys.Add(key);
                 if (action == NavigationInputKind.Exit) { automatic.Suspend(); Leave("Esc 已暂停自动导航；进入应用后恢复。"); }
-                else Queue(new(action, PointD.Zero));
+                else Queue(new(action, PointD.Zero, ScreenAnchor: PointerAnchor()));
                 return true;
             }
         }

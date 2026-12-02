@@ -19,7 +19,7 @@ internal static class NavigationRoutingChecks
     }
     internal static void Run(Action<string, Action> check)
     {
-        check("Desktop worker consumes Ctrl-wheel and complete Tab pairs while application input passes through", Desktop);
+        check("Desktop worker consumes only Ctrl+Alt wheel and complete Tab pairs", Desktop);
         check("The first desktop button down starts a complete two-button gesture despite async button timing", Chord);
         check("Crosshair is independent of desktop navigation and continuously consumes relative motion and clicks", Crosshair);
         check("Crosshair Escape and toggle restore cursor ownership and drain held button releases", Exit);
@@ -30,11 +30,16 @@ internal static class NavigationRoutingChecks
         check("Absolute remote mouse samples keep crosshair active and accumulate normalized motion at the center", RemoteAbsolute);
         check("Legacy remote movement falls back without exit, skips baseline and duplicate positions, and restores ownership", RemoteLegacy);
         check("Pointer source handovers rebaseline instead of double-counting or jumping the camera", SourceHandover);
-        check("Precision desktop wheel routes both axes and Ctrl-wheel accumulates without leaking or skipping windows", PrecisionWheel);
+        check("Precision desktop wheel routes both axes and reserves Ctrl-wheel for the application", PrecisionWheel);
         check("Delivered input wakes retry after a stopped UI timer without a settings drain or additional input", DeliveredWake);
         check("Low-frequency UI health preserves idle desktop/touch input while a truly blocked UI still faults", IdleHealth);
         check("A new canvas input session clears an earlier suspension without bypassing Escape in the current session", SessionReentry);
-        check("Edge worker accelerates only on fresh outward input and stops on inward movement, location, pause and modifiers", EdgeWorker);
+        check("Application Ctrl+Alt wheel routes only while accepted and preserves native scrolling on rejection", ApplicationWheel);
+        check("Ctrl+middle pairs both releases and preserves the crosshair entry screen", MiddleCrosshair);
+        check("Global page and window commands preserve direction and physical screen", ScopedCommands);
+        check("Explicit throw preserves its press anchor, pairs cancellation and returns one short click", ExplicitThrow);
+        check("Blocked UI drain coalesces consecutive crosshair samples without losing the exit boundary", BufferedCrosshair);
+        check("Relative motion alone cannot pan at an edge", NoEdgeMotion);
         check("Touch wheel mode routes both axes over applications while taps and complete left drags pass through", TouchWheelMode);
         check("Touch mode preserves menus and application keys, exits on Escape/pause, and switches cleanly to crosshair", TouchBoundaries);
         check("Custom context keys match all modifiers and reconfiguration cannot retain old key capture", CustomContextKeys);
@@ -89,12 +94,15 @@ internal static class NavigationRoutingChecks
         using var h = new Harness();
         h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 120); h.Input.Drain();
         h.Input.SetTouchNavigation(true); h.Input.Drain();
-        h.Input.TouchWheelMessageRoutingCheck(0x20A, 1); h.Input.TouchWheelMessageRoutingCheck(0x20E, -40);
+        h.Input.TouchWheelMessageRoutingCheck(0x20A, 1);
+        h.Input.SynchronizeRoutingCheck(() => h.Desktop.Keys.Add(0x11));
+        h.Input.TouchWheelMessageRoutingCheck(0x20A, 1, control: true);
+        Require(h.Input.Drain().Count == 0, "Plain or Ctrl-only direct touch wheel reached navigation.");
+        h.Input.SynchronizeRoutingCheck(() => h.Desktop.Keys.Add(0x12));
+        h.Input.TouchWheelMessageRoutingCheck(0x20A, 1); h.Input.TouchWheelMessageRoutingCheck(0x20E, -40, shift: true);
         var events = h.Input.Drain();
         Require(h.Input.State.Touch && events.Count == 2 && events[0].Input.WheelDelta == 1 && events[1].Input.Kind == NavigationInputKind.HorizontalWheel
             && events[1].Input.WheelDelta == -40, "Direct messages disappeared after mouse navigation.");
-        for (var index = 0; index < 120; index++) h.Input.TouchWheelMessageRoutingCheck(0x20A, 1, control: true);
-        Require(h.Input.Drain().Single().Input.Kind == NavigationInputKind.CycleWindow, "Direct precision Ctrl-wheel expanded or disappeared.");
         h.Input.SetTouchNavigation(false); h.Input.Drain(); h.Input.TouchWheelMessageRoutingCheck(0x20A, 120);
         Require(h.Input.Drain().Count == 0, "A queued direct message survived mode exit.");
     }
@@ -110,7 +118,9 @@ internal static class NavigationRoutingChecks
         Require(!h.Input.MouseRoutingCheck(0x204, new(250, 240), before: () => h.Desktop.Keys.Add(2))
             && !h.Input.MouseRoutingCheck(0x205, new(250, 240), before: () => h.Desktop.Keys.Remove(2)), "A two-finger right tap became a canvas button gesture.");
         Require(h.Input.Drain().Count == 0 && h.Input.State.Touch, "Touch clicks queued navigation or exited the mode.");
-        Require(h.Input.MouseRoutingCheck(0x20A, new(250, 240), 1) && h.Input.MouseRoutingCheck(0x20E, new(250, 240), -40), "Touchpad axes escaped.");
+        Require(!h.Input.MouseRoutingCheck(0x20A, new(250, 240), 1), "Unmodified touchpad scroll was captured.");
+        Require(h.Input.MouseRoutingCheck(0x20A, new(250, 240), 1, () => h.Desktop.Keys.UnionWith([0x11, 0x12]))
+            && h.Input.MouseRoutingCheck(0x20E, new(250, 240), -40, () => h.Desktop.Keys.Add(0x10)), "Touchpad axes escaped.");
         var inputs = h.Input.Drain();
         Require(inputs.Count == 2 && inputs[0].Input.WheelDelta == 1 && inputs[1].Input.WheelDelta == -40 && h.Input.State.Touch && h.Desktop.Clip is null, "Clicks became canvas gestures or precision was lost.");
     }
@@ -143,27 +153,114 @@ internal static class NavigationRoutingChecks
         h.Input.SynchronizeRoutingCheck(() => h.Desktop.Keys.Clear());
         Require(!h.Input.KeyRoutingCheck(0x48) && !h.Input.KeyRoutingCheck(0x48, true), "Unmodified application key was captured.");
     }
-    private static void EdgeWorker()
+    private static void ApplicationWheel()
     {
-        using var h = new Harness(); h.Input.SynchronizeRoutingCheck(() => h.Desktop.Pointer = new(1919, 500)); h.Input.Drain();
-        h.Input.RelativeRoutingCheck(new(100, 0));
-        for (var i = 0; i < 65; i++) h.Input.RelativeRoutingCheck(new(1, 0), () => h.Desktop.TickCount += 20);
-        var deltas = h.Input.Drain().Where(item => item.Input.Kind == NavigationInputKind.CameraDelta).ToArray();
-        Require(deltas.Length == 65 && deltas[^1].Input.Position.X > deltas[0].Input.Position.X * 8, "Worker did not ramp the edge.");
-        h.Input.TimerRoutingCheck(() => h.Desktop.TickCount += 40);
-        Require(h.Input.Drain().All(item => item.Input.Kind != NavigationInputKind.CameraDelta), "An idle timer continued edge movement.");
-        h.Input.RelativeRoutingCheck(new(-1, 0)); h.Input.RelativeRoutingCheck(new(1, 0));
-        Require(h.Input.Drain().All(item => item.Input.Kind != NavigationInputKind.CameraDelta), "Reversal retained old movement.");
-        h.Input.RelativeRoutingCheck(new(1, 0), () => h.Desktop.TickCount += 20);
-        Require(h.Input.Drain().Single(item => item.Input.Kind == NavigationInputKind.CameraDelta).Input.Position.X < 5, "Edge did not restart slowly.");
-        h.Input.MouseRoutingCheck(0x200, new(100, 100)); h.Input.Drain();
-        h.Input.RelativeRoutingCheck(new(1, 0), () => h.Desktop.TickCount += 10);
-        Require(h.Input.Drain().All(item => item.Input.Kind != NavigationInputKind.CameraDelta), "An absolute pointer exit retained edge acceleration.");
-        h.Input.SetAvailable(false); h.Input.SetAvailable(true); h.Input.SynchronizeRoutingCheck(); h.Input.Drain();
-        h.Input.RelativeRoutingCheck(new(1, 0), () => h.Desktop.TickCount += 10);
-        h.Input.KeyRoutingCheck(0x11); h.Input.RelativeRoutingCheck(new(1, 0), () => h.Desktop.TickCount += 10);
-        Require(h.Input.Drain().All(item => item.Input.Kind != NavigationInputKind.CameraDelta), "Pause/modifier boundary retained acceleration.");
+        using var h = new Harness(desktop: false);
+        h.Input.SetApplicationWheelAvailable(true);
+        var point = h.Desktop.Pointer;
+        Require(!h.Input.MouseRoutingCheck(0x20A, point, 120), "Plain application wheel was captured.");
+        Require(!h.Input.MouseRoutingCheck(0x20A, point, 120, () => h.Desktop.Keys.Add(0x11)), "Application Ctrl+wheel was captured.");
+        Require(h.Input.MouseRoutingCheck(0x20A, point, 1, () => h.Desktop.Keys.Add(0x12)), "Canvas rejected a precision application chord.");
+        var vertical = h.Input.Drain().Single().Input;
+        Require(vertical.Kind == NavigationInputKind.Wheel && vertical.WheelDelta == 1 && !vertical.Shift && vertical.ScreenAnchor == point,
+            "Application chord lost its precision, screen or vertical axis.");
+        Require(h.Input.MouseRoutingCheck(0x20A, point, -120, () => h.Desktop.Keys.Add(0x10)), "Canvas rejected the horizontal chord.");
+        var horizontal = h.Input.Drain().Single().Input;
+        Require(horizontal.Kind == NavigationInputKind.Wheel && horizontal.WheelDelta == -120 && horizontal.Shift, "Shift did not switch application chord axes.");
+        Require(!h.Input.MouseRoutingCheck(0x20A, point, 120, () => h.Desktop.MenuActive = true), "An open menu lost native wheel input.");
+        h.Input.Configure(new(horizontalWheel: false)); h.Input.SynchronizeRoutingCheck(() => h.Desktop.MenuActive = false);
+        Require(!h.Input.MouseRoutingCheck(0x20A, point, 120), "A disabled axis lost native wheel input.");
+        h.Input.SetApplicationWheelAvailable(false);
+        Require(!h.Input.MouseRoutingCheck(0x20A, point, 120, () => h.Desktop.Keys.Remove(0x10)), "Unavailable canvas lost native wheel input.");
+        Require(h.Input.Drain().All(item => item.Input.Kind != NavigationInputKind.Wheel), "A rejected scroll reached the canvas.");
     }
+    private static void MiddleCrosshair()
+    {
+        using var h = new Harness(desktop: false);
+        var point = h.Desktop.Pointer;
+        Require(!h.Input.MouseRoutingCheck(0x207, point) && !h.Input.MouseRoutingCheck(0x208, point), "Ordinary middle click was consumed.");
+        Require(!h.Input.MouseRoutingCheck(0x207, point, before: () => h.Desktop.Keys.Add(0x12)), "Legacy Alt+middle was consumed.");
+        Require(h.Input.MouseRoutingCheck(0x207, point, before: () => { h.Desktop.Keys.Remove(0x12); h.Desktop.Keys.Add(0x11); h.Desktop.Keys.Add(4); })
+            && h.Input.State.Crosshair, "Ctrl+middle did not enter when the hook arrived after the button state.");
+        Require(h.Input.MouseRoutingCheck(0x208, h.Desktop.Pointer, before: () => h.Desktop.Keys.Remove(4)), "Entry leaked a middle-button release.");
+        h.Input.RelativeRoutingCheck(new(12, -7));
+        var translation = h.Input.Drain().Single(item => item.Input.Kind == NavigationInputKind.CameraDelta).Input;
+        Require(translation.ScreenAnchor == point, "Crosshair input lost the entry screen when the pointer was centered.");
+        Require(h.Input.MouseRoutingCheck(0x207, h.Desktop.Pointer) && !h.Input.State.Crosshair && h.Desktop.Pointer == point
+            && h.Input.MouseRoutingCheck(0x208, point), "Second Ctrl+middle did not restore the cursor or leaked its release.");
+        Require(!h.Input.MouseRoutingCheck(0x207, point, before: () => h.Desktop.MenuActive = true), "The gesture was captured over an active menu.");
+    }
+    private static void ScopedCommands()
+    {
+        using var h = new Harness(desktop: false);
+        var kinds = new[] { NavigationInputKind.PageLeft, NavigationInputKind.PageRight, NavigationInputKind.PageUp, NavigationInputKind.PageDown };
+        foreach (var kind in kinds) Require(h.Input.CanvasHotkeyRoutingCheck(kind), "Page hotkey was not routed.");
+        h.Input.CanvasHotkeyRoutingCheck(NavigationInputKind.CycleWindow, previous: true);
+        h.Input.CanvasHotkeyRoutingCheck(NavigationInputKind.CycleWindow);
+        var routed = h.Input.Drain().Select(packet => packet.Input).ToArray();
+        Require(routed.Take(4).Select(action => action.Kind).SequenceEqual(kinds)
+            && routed.All(action => action.ScreenAnchor == h.Desktop.Pointer)
+            && routed[4].WheelDelta == 120 && routed[5].WheelDelta == -120, "Page direction, cycle direction or screen anchor changed.");
+        h.Input.SetAvailable(false); h.Input.SynchronizeRoutingCheck();
+        h.Input.CanvasHotkeyRoutingCheck(NavigationInputKind.PageLeft);
+        Require(h.Input.Drain().All(item => item.Input.Kind != NavigationInputKind.PageLeft), "A paused shortcut reached the canvas.");
+    }
+    private static void ExplicitThrow()
+    {
+        using var h = new Harness(desktop: false);
+        var origin = h.Desktop.Pointer;
+        var identity = new BorderlessFlatWindow.Application.Discovery.NativeWindowIdentity(h.Desktop.Foreground, 42, 12345);
+        h.Input.SetThrowTargets([identity]);
+        h.Input.SynchronizeRoutingCheck(() => h.Desktop.Keys.UnionWith([0x11, 0x12]));
+        void Down() => Require(h.Input.MouseRoutingCheck(0x201, origin, before: () => h.Desktop.Keys.Add(1)), "Eligible press went to the app before classification.");
+        void Up(PointD at) => Require(h.Input.MouseRoutingCheck(0x202, at, before: () => h.Desktop.Keys.Remove(1)), "Withheld down leaked a physical up.");
+        Down(); h.Input.MouseRoutingCheck(0x200, origin + new PointD(1, 1)); Up(origin);
+        Require(h.Input.ShortThrowClicksForCheck() == 1 && h.Input.Drain().Count == 0, "A short click was duplicated or started a throw.");
+        Down();
+        var moved = new PointD(-450, 530);
+        h.Input.MouseRoutingCheck(0x200, origin + new PointD(4, 0));
+        h.Input.MouseRoutingCheck(0x200, moved);
+        Up(moved);
+        var events = h.Input.Drain().Select(packet => packet.Input).ToArray();
+        Require(events.Select(action => action.Kind).SequenceEqual([NavigationInputKind.ThrowStart, NavigationInputKind.ThrowMove, NavigationInputKind.ThrowEnd])
+            && events[0].Position == origin && events[1].Position == moved && events[2].Position == moved
+            && events.All(action => action.ScreenAnchor == origin && action.TargetIdentity == identity), "Throw trajectory or identity changed.");
+        Down(); h.Input.MouseRoutingCheck(0x200, moved);
+        Require(h.Input.KeyRoutingCheck(0x1B) && h.Input.KeyRoutingCheck(0x1B, up: true), "Escape did not own and pair the cancellation.");
+        Up(moved);
+        var cancelled = h.Input.Drain().Select(eventPacket => eventPacket.Input.Kind).ToArray();
+        Require(cancelled.Contains(NavigationInputKind.ThrowCancel) && !cancelled.Contains(NavigationInputKind.ThrowEnd)
+            && h.Input.ShortThrowClicksForCheck() == 1, "Cancellation committed or replayed a second click.");
+        Down(); h.Input.MouseRoutingCheck(0x200, moved);
+        h.Input.SampleRoutingCheck(new(PointD.Zero, Buttons: 0x0002), () => h.Desktop.Keys.Remove(1));
+        h.Input.TimerRoutingCheck(() => h.Desktop.TickCount += 150);
+        Require(h.Input.Drain().Last().Input.Kind == NavigationInputKind.ThrowCancel
+            && h.Input.MouseRoutingCheck(0x202, moved), "A missing hooked release stranded the fold or leaked a late up.");
+        h.Input.SetThrowTargets([]);
+        Require(!h.Input.MouseRoutingCheck(0x201, origin) && !h.Input.MouseRoutingCheck(0x202, origin), "An unowned app lost its click.");
+    }
+    private static void NoEdgeMotion()
+    {
+        using var h = new Harness();
+        h.Input.RelativeRoutingCheck(new(100, 0), () => h.Desktop.Pointer = new(1919, 500));
+        for (var i = 0; i < 65; i++) h.Input.RelativeRoutingCheck(new(1, 0), () => h.Desktop.TickCount += 20);
+        Require(h.Input.Drain().All(item => item.Input.Kind != NavigationInputKind.CameraDelta), "Outer-edge movement still advanced the camera.");
+    }
+    private static void BufferedCrosshair()
+    {
+        using var h = new Harness(desktop: false);
+        h.Crosshair();
+        h.Input.Drain();
+        for (var index = 0; index < 600; index++) h.Input.RelativeRoutingCheck(new(1, -2));
+        h.Input.ToggleCrosshair();
+        h.Input.SynchronizeRoutingCheck();
+        var drained = h.Input.Drain().Select(packet => packet.Input).ToArray();
+        Require(drained.Count(input => input.Kind == NavigationInputKind.CameraDelta) == 1
+            && drained[0].Position == new PointD(600, -1200)
+            && drained.Length == 2 && drained[1].Kind == NavigationInputKind.Exit
+            && !h.Input.State.Crosshair, "High-rate pointer input overflowed, reordered, or dropped the exit boundary.");
+    }
+
     private static void DeliveredWake()
     {
         var platform = new Platform(); var delivered = 0;
@@ -189,7 +286,7 @@ internal static class NavigationRoutingChecks
         h.Input.Exit(); h.Input.SynchronizeRoutingCheck(); h.Input.Drain();
         Require(!h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 120), "Explicit suspension immediately reentered.");
         h.Input.SetAvailable(false); h.Input.SetAvailable(true); h.Input.SynchronizeRoutingCheck(); h.Input.Drain();
-        Require(h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 120), "A fresh session inherited an earlier automatic navigation suspension.");
+        Require(h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 120, () => h.Desktop.Keys.UnionWith([0x11, 0x12])), "A fresh session lost the explicit wheel chord.");
         Require(h.Input.Drain().Any(item => item.Input.Kind == NavigationInputKind.Wheel), "Fresh session input failed to reach its consumer.");
     }
     private static void IdleHealth()
@@ -205,7 +302,7 @@ internal static class NavigationRoutingChecks
                 h.Input.TimerRoutingCheck(() => { h.Desktop.TickCount += 250; h.Input.Heartbeat(); });
                 Require(h.Input.State.Available && h.Input.State.Active && !h.Input.HasPendingUiNotification, "Idle health timed out or generated repeated UI notifications.");
             }
-            Require(h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 120), "First idle wheel was not captured.");
+            Require(h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 120, () => h.Desktop.Keys.UnionWith([0x11, 0x12])), "First idle wheel was not captured.");
             Require(h.Input.Drain().Single().Input.Kind == NavigationInputKind.Wheel, "First idle wheel was lost.");
             h.Input.TimerRoutingCheck(() => h.Desktop.TickCount += 1801);
             Require(!h.Input.State.Available && !h.Input.State.Active && h.Input.Drain().Any(item => item.Input.Kind == NavigationInputKind.Fault), "Blocked UI did not release capture and fault.");
@@ -213,18 +310,10 @@ internal static class NavigationRoutingChecks
     }
     private static void PrecisionWheel()
     {
-        using var h = new Harness(); h.Desktop.Keys.Add(0x11);
-        for (var i = 0; i < 119; i++) Require(h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 1), "Partial Ctrl-wheel leaked to Explorer.");
-        Require(h.Input.Drain().All(item => item.Input.Kind != NavigationInputKind.CycleWindow), "A sub-notch packet selected a window.");
-        h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 1);
-        Require(h.Input.Drain().Single(item => item.Input.Kind == NavigationInputKind.CycleWindow).Input.WheelDelta == 120,
-            "One accumulated wheel unit did not select once.");
-        h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 100);
-        h.Input.KeyRoutingCheck(0xA2, true, () => h.Desktop.Keys.Clear());
-        h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 30, () => h.Desktop.Keys.Add(0x11));
-        Require(h.Input.Drain().All(item => item.Input.Kind != NavigationInputKind.CycleWindow), "Ctrl release carried a partial unit.");
-        h.Desktop.Keys.Clear();
-        Require(h.Input.MouseRoutingCheck(0x20E, h.Desktop.Pointer, 1) && h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, -1), "Precision pan leaked.");
+        using var h = new Harness();
+        Require(!h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 1, () => h.Desktop.Keys.Add(0x11)), "Ctrl-wheel was captured.");
+        Require(h.Input.MouseRoutingCheck(0x20E, h.Desktop.Pointer, 1, () => h.Desktop.Keys.UnionWith([0x12, 0x10]))
+            && h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, -1, () => h.Desktop.Keys.Remove(0x10)), "Precision pan leaked.");
         var pans = h.Input.Drain();
         Require(pans.Count == 2 && pans[0].Input.Kind == NavigationInputKind.HorizontalWheel && pans[0].Input.WheelDelta == 1
             && pans[1].Input.Kind == NavigationInputKind.Wheel && pans[1].Input.WheelDelta == -1, "Precision pan changed direction or magnitude.");
@@ -255,6 +344,7 @@ internal static class NavigationRoutingChecks
         {
             Desktop.Desktop = desktop;
             Input = new(() => { }, null, null, Desktop);
+            Input.SetApplicationWheelAvailable(true);
             Input.ConfigureScreens([Desktop.VirtualScreen]); Input.SetAvailable(true); Input.SynchronizeRoutingCheck(); Input.Drain();
         }
         internal void Crosshair() { Input.ToggleCrosshair(); Input.SynchronizeRoutingCheck(); Input.Drain(); }
@@ -263,8 +353,10 @@ internal static class NavigationRoutingChecks
     private static void Desktop()
     {
         using var h = new Harness();
-        Require(h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 120, () => h.Desktop.Keys.Add(0x11)), "Ctrl-wheel escaped to the shell.");
-        Require(h.Input.Drain().Single().Input.Kind == NavigationInputKind.CycleWindow && h.Input.State.Mode == NavigationMode.Desktop, "Ctrl-wheel did not reach the canvas.");
+        Require(!h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 120, () => h.Desktop.Keys.Add(0x11)), "Ctrl-wheel was intercepted on the desktop.");
+        Require(h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 120, () => h.Desktop.Keys.Add(0x12))
+            && h.Input.Drain().Single().Input.Kind == NavigationInputKind.Wheel, "Desktop Ctrl+Alt-wheel did not reach the canvas.");
+        h.Desktop.Keys.Remove(0x12);
         Require(!h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 120, () => h.Desktop.Desktop = false) && h.Input.Drain().All(item => item.Input.Kind != NavigationInputKind.CycleWindow), "An application lost its Ctrl-wheel.");
         h.Input.SynchronizeRoutingCheck(() => { h.Desktop.Desktop = true; h.Desktop.Keys.Clear(); });
         Require(h.Input.KeyRoutingCheck(9) && h.Input.KeyRoutingCheck(9, true) && h.Input.Drain().Count(item => item.Input.Kind == NavigationInputKind.Overview) == 1, "Tab leaked or repeated.");
@@ -272,7 +364,7 @@ internal static class NavigationRoutingChecks
         h.Input.SetAvailable(false); h.Input.SynchronizeRoutingCheck(); h.Input.Drain();
         Require(!h.Input.KeyRoutingCheck(9) && !h.Input.KeyRoutingCheck(9, true) && !h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 120), "Paused input remained captured.");
         h.Input.SetAvailable(true); h.Input.SynchronizeRoutingCheck();
-        Require(h.Input.State.Available && h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 120, () => h.Desktop.Keys.Add(0x11)), "Restart did not restore capture.");
+        Require(h.Input.State.Available && h.Input.MouseRoutingCheck(0x20A, h.Desktop.Pointer, 120, () => h.Desktop.Keys.UnionWith([0x11, 0x12])), "Restart did not restore capture.");
     }
     private static void Chord()
     {
@@ -341,13 +433,14 @@ internal static class NavigationRoutingChecks
             if (!Volatile.Read(ref uiReady)) throw new InvalidOperationException("Synthetic owner handle is not ready.");
             Interlocked.Increment(ref delivered);
         }, null, null, platform);
+        input.ConfigureScreens([platform.VirtualScreen]); input.SetApplicationWheelAvailable(true);
         input.SetAvailable(true); input.SynchronizeRoutingCheck();
         Volatile.Write(ref uiReady, true);
         input.TimerRoutingCheck();
         Require(Volatile.Read(ref delivered) > 0, "Failed startup delivery was not retried while idle.");
-        Require(input.MouseRoutingCheck(0x20A, platform.Pointer, 120, () => platform.Keys.Add(0x11)), "Worker did not accept startup wheel.");
+        Require(input.MouseRoutingCheck(0x20A, platform.Pointer, 120, () => platform.Keys.UnionWith([0x11, 0x12])), "Worker did not accept startup wheel.");
         Require(Volatile.Read(ref delivered) > 0, "A failed initial wake stayed coalesced until an explicit Drain (as on settings close).");
-        Require(input.Drain().Any(item => item.Input.Kind == NavigationInputKind.CycleWindow), "Initial settings were not usable before opening settings.");
+        Require(input.Drain().Any(item => item.Input.Kind == NavigationInputKind.Wheel), "Initial settings were not usable before opening settings.");
     }
     private static void RemoteAbsolute()
     {

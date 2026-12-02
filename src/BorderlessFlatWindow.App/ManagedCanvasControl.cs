@@ -31,8 +31,9 @@ internal sealed partial class ManagedCanvasControl : UserControl
     private readonly ToolStripMenuItem localSettingsMenu = new("本地设置");
     private readonly ToolTip hints = new();
     private readonly GameCommandDeck commandDeck;
-    private readonly ToolStripMenuItem wallpaperColors = new("跟随壁纸取色") { Checked = true, CheckOnClick = true };
-    private readonly ToolStripMenuItem overviewAnimation = new("镜头与总览动画") { Checked = true, CheckOnClick = true };
+    private readonly ToolStripMenuItem wallpaperColors = new("使用壁纸莫奈强调色") { Checked = true, CheckOnClick = true };
+    private readonly ToolStripMenuItem overviewAnimation = new("界面与镜头动画") { Checked = true, CheckOnClick = true };
+    private readonly ToolStripMenuItem resampleWallpaper = new("重新提取每屏强调色");
     private readonly ToolStripMenuItem shortcutContext = new("软件快捷方式右键入口") { Checked = true, CheckOnClick = true };
     internal event Action<bool>? ShortcutMenuChanged;
     private Guid? lastFocusedWindow;
@@ -53,6 +54,7 @@ internal sealed partial class ManagedCanvasControl : UserControl
     private GlobalNavigationState? navigationState;
     private bool? inputAvailable;
     private NavigationInputOptions inputOptions = new();
+    private int canvasDragButtons;
     private IOverviewPresenter? overview;
     private WindowCatalogSnapshot? lastSnapshot;
     private bool overviewRequested, overviewScheduled, openingOverview, openingCloseRequested;
@@ -63,7 +65,7 @@ internal sealed partial class ManagedCanvasControl : UserControl
     internal bool HasOverviewWork => overview is not null || overviewRequested || openingOverview || preparingOverviewHost;
     private CanvasInteractionState InteractionState => new(reading, session?.IsBusy == true, editingArrangement || editingSettings,
         desktopTransitionPending, FindForm() is MainForm { AllowsCanvasCommands: false }, panelActionPending,
-        externalRecoveryRunning, recoveryAttention, layout is not null);
+        externalRecoveryRunning, recoveryAttention, layout?.SupportsCanvas == true);
     internal bool CanUsePanelCommands => InteractionState.CanUsePanelCommands && !WorkspaceRestoring && !workspaceStarting && !workspaceOperation;
     // Reads and native transactions can pump UI messages. Queue input through these
     // short operations; only an explicit interaction/safety boundary revokes it.
@@ -133,10 +135,12 @@ internal sealed partial class ManagedCanvasControl : UserControl
     internal PointD BookmarkPosition => session?.Workspace.Camera.Position ?? PointD.Zero;
     internal bool CanJumpToBookmark => session?.IsRunning == true && !reading && !session.IsBusy && overview is null && !desktopTransitionPending && layout is not null;
 
-    internal ManagedCanvasControl(ITrackedDesktopWindowCatalog catalog, string? journalPath, BookmarkLibrary bookmarks, PreferencesSession preferences)
+    internal ManagedCanvasControl(ITrackedDesktopWindowCatalog catalog, string? journalPath, BookmarkLibrary bookmarks, PreferencesSession preferences,
+        string? tilingPath = null, string? savedGroupPath = null)
     {
         this.preferences = preferences;
         this.bookmarks = bookmarks;
+        this.savedGroupPath = savedGroupPath;
         this.catalog = catalog; this.journalPath = journalPath ?? JsonRecoveryJournalStore.DefaultPath;
         selector.Controls.Add(candidates);
         selector.Dock = DockStyle.Bottom; selector.Height = 186; selector.Padding = new(12, 2, 12, 2);
@@ -145,22 +149,24 @@ internal sealed partial class ManagedCanvasControl : UserControl
         InitializeAdmissionControls(admission); selector.Controls.Add(admission);
         var overviewButton = new ChromeButton { Text = "总览", AccessibleName = "空间总览" };
         overviewButton.Click += (_, _) => RequestOverview();
+        layoutButton.Click += (_, _) => ActOnPointerDisplay(ToggleCurrentTiling);
         var more = new ChromeButton { Text = "⋯", AccessibleName = "更多操作", Size = new(54, 46) };
         more.Click += (_, _) => moreMenu.Show(more, new Point(0, 0), ToolStripDropDownDirection.AboveLeft);
-        commandDeck = new(start, pause, overviewButton, more,
-            delta => Act(() => { if (session?.IsRunning == true) session.Navigate(session.Workspace.Camera.Position + delta, DateTimeOffset.UtcNow); }),
-            () => Act(() => session?.Home(DateTimeOffset.UtcNow)), () => Act(() => session?.Back(DateTimeOffset.UtcNow)));
+        commandDeck = new(start, pause, overviewButton, layoutButton, more,
+            delta => ActOnPointerDisplay(() => MoveCompositionPad(delta)),
+            () => ActOnPointerDisplay(() => session?.Home(DateTimeOffset.UtcNow)), () => ActOnPointerDisplay(() => session?.Back(DateTimeOffset.UtcNow)));
         foreach (var button in commandDeck.NavigationButtons) hints.SetToolTip(button, button.AccessibleName);
         overviewKeyButton = overviewButton;
         var navigation = new ToolStripMenuItem("视角");
-        navigation.DropDownItems.Add(KeyMenu("返回原点", () => preferredBindings.Home, (_, _) => Act(() => session?.Home(DateTimeOffset.UtcNow))));
-        navigation.DropDownItems.Add(KeyMenu("上一视角", () => preferredBindings.Back, (_, _) => Act(() => session?.Back(DateTimeOffset.UtcNow))));
+        navigation.DropDownItems.Add(KeyMenu("返回原点", () => preferredBindings.Home, (_, _) => ActOnPointerDisplay(() => session?.Home(DateTimeOffset.UtcNow))));
+        navigation.DropDownItems.Add(KeyMenu("上一视角", () => preferredBindings.Back, (_, _) => ActOnPointerDisplay(() => session?.Back(DateTimeOffset.UtcNow))));
         navigation.DropDownItems.Add("适配地图", null, (_, _) => preview?.FitToContent());
         navigation.DropDownItems.Add(KeyMenu("触控导航 · 两指滚动", () => preferredBindings.Touch, (_, _) => ToggleTouchNavigation()));
         navigation.DropDownItems.Add(KeyMenu("准星模式", () => preferredBindings.Crosshair, (_, _) => globalInput?.ToggleCrosshair(afterMenu: true)));
         ChromeTheme.StyleMenu(navigation.DropDown);
         moreMenu.Items.Add(navigation);
         InitializeArrangementMenu();
+        InitializeComposition(tilingPath);
         moreMenu.Items.Add(KeyMenu("固定当前窗口", () => preferredBindings.Pin, (_, _) => ToggleFocusedPin()));
         moreMenu.Items.Add("刷新窗口", null, (_, _) => RefreshCandidates());
         moreMenu.Items.Add(new ToolStripSeparator());
@@ -169,12 +175,13 @@ internal sealed partial class ManagedCanvasControl : UserControl
         var appearance = appearanceMenu;
         appearance.DropDownItems.Add(wallpaperColors);
         wallpaperColors.CheckedChanged += (_, _) => WallpaperColorsChanged?.Invoke(wallpaperColors.Checked);
-        appearance.DropDownItems.Add("重新采样壁纸", null, (_, _) => { if (!wallpaperColors.Checked) wallpaperColors.Checked = true; else WallpaperRefreshRequested?.Invoke(); });
+        resampleWallpaper.Click += (_, _) => { if (!wallpaperColors.Checked) wallpaperColors.Checked = true; else WallpaperRefreshRequested?.Invoke(); };
+        appearance.DropDownItems.Add(resampleWallpaper);
         appearance.DropDownItems.Add(overviewAnimation); ChromeTheme.StyleMenu(appearance.DropDown); moreMenu.Items.Add(appearance);
         InitializePreferences();
         moreMenu.Items.Add(shortcutContext);
         moreMenu.Items.Add("操作提示", null, (_, _) => MessageBox.Show(this,
-            $"桌面滚轮、Shift 横移、双键拖动；屏幕外沿向外推动可平移。\nCtrl+滚轮平滑轮选；Tab 进入/退出总览。\n{GlobalNavigationInput.Describe(preferredBindings.Crosshair)} 准星，{GlobalNavigationInput.Describe(preferredBindings.Touch)} 触控；Esc 退出。\n触控模式两指滚动移动画布，单击及按住拖动交给应用。\n{GlobalNavigationInput.Describe(preferredBindings.Pin)} 固定当前窗口；标题栏右键也可切换便签。\n快捷键可在“导航与键位设置”修改。\n关闭管理器收入托盘，显式退出恢复画布窗口。", "操作提示", MessageBoxButtons.OK, MessageBoxIcon.Information));
+            $"Ctrl+Alt+滚轮纵移，加 Shift 横移。翻页模式下滚轮按页移动。\n{GlobalNavigationInput.Describe(preferredBindings.CyclePrevious)} / {GlobalNavigationInput.Describe(preferredBindings.CycleNext)} 选择上一窗 / 下一窗。\n{GlobalNavigationInput.Describe(preferredBindings.PageLeft)} / {GlobalNavigationInput.Describe(preferredBindings.PageRight)} / {GlobalNavigationInput.Describe(preferredBindings.PageUp)} / {GlobalNavigationInput.Describe(preferredBindings.PageDown)} 翻页。\nCtrl+中键或 {GlobalNavigationInput.Describe(preferredBindings.Crosshair)} 切换准星。Ctrl+Alt+左键拖动投放受管窗口。\n操作轮盘 · {GlobalNavigationInput.DescribeOperationWheel(preferredBindings.OperationWheelModifiers)}。按 Esc 取消操作。\n桌面 Tab 打开总览。显式退出恢复画布窗口。", "操作提示", MessageBoxButtons.OK, MessageBoxIcon.Information));
         moreMenu.Items.Add("输入状态…", null, (_, _) => ShowRuntimeInformation());
         ChromeTheme.StyleMenu(moreMenu); ChromeTheme.Accent(start, ChromeTheme.Purple);
         hints.SetToolTip(start, "接管所有可用普通窗口，便签保持独立；接管前记录原位以便恢复");
@@ -184,6 +191,7 @@ internal sealed partial class ManagedCanvasControl : UserControl
         pause.Click += (_, _) => Pause();
         candidates.ItemCheck += OnCandidateItemCheck;
         verify.Tick += (_, _) => VerifyPending();
+        nativeDragTimer.Tick += (_, _) => PresentDragOutline();
         navigationTimer.Tick += (_, _) => NavigationFrame();
         inputHealthTimer.Tick += (_, _) => MaintainInputHealth();
         feedbackTimer.Tick += (_, _) => UpdateNavigationFeedback();
@@ -241,11 +249,11 @@ internal sealed partial class ManagedCanvasControl : UserControl
             foreach (var queued in globalInput?.Drain() ?? [])
             {
                 if (queued.Input.Kind == NavigationInputKind.Overview) RequestOverview(queued.CapturedTimestamp);
-                else if (queued.Input.Kind == NavigationInputKind.Fault) { Pause("导航输入异常，已暂停恢复。"); break; }
+                else if (queued.Input.Kind == NavigationInputKind.Fault) { Pause(InputFaultPauseReason); break; }
             }
             return;
         }
-        if (reading || session?.IsBusy == true) { globalInput?.Heartbeat(); return; }
+        if (reading || session is { IsBusy: true } or { AwaitingMixedDpiMove: true }) { globalInput?.Heartbeat(); return; }
         if (touchInputOverflow) { CloseTouchNavigation(discard: true, refresh: false); Pause("触控输入积压，已暂停并恢复窗口。"); return; }
         var runtimeBefore = NavigationRuntimeState();
         IReadOnlyList<TimedNavigationInput> events = globalInput?.Drain() ?? [];
@@ -260,33 +268,46 @@ internal sealed partial class ManagedCanvasControl : UserControl
             : $"快捷键 {navigationState.Hotkey.Label} 未注册：{navigationState.Message}";
         if (events.Any(item => item.Input.Kind == NavigationInputKind.Fault))
         {
-            gestures?.Cancel(); Pause("导航输入异常或响应超时，已暂停恢复。"); return;
+            gestures?.Cancel(); Pause(InputFaultPauseReason); return;
         }
         var previousCamera = session?.Workspace.Camera.Position;
+        var previousDisplay = session?.Workspace.ActiveDisplay;
         foreach (var item in events)
         {
-            if (item.Input.Kind == NavigationInputKind.ToggleTouch) ToggleTouchNavigation();
-            else if (item.Input.Kind == NavigationInputKind.Exit && touchNavigation is not null && navigationState?.Touch != true) CloseTouchNavigation();
-            else if (item.Input.Kind == NavigationInputKind.Overview) RequestOverview(item.CapturedTimestamp);
+            var input = item.Input;
+            if (input.Kind == NavigationInputKind.ToggleTouch) ToggleTouchNavigation();
+            else if (input.Kind == NavigationInputKind.Overview)
+            {
+                if (!overviewRequested && !openingOverview && overview is null) SelectInputDisplay(input.ScreenAnchor, item.At);
+                RequestOverview(item.CapturedTimestamp);
+            }
             else if (overview is not null || openingOverview) continue;
-            else if (item.Input.Kind is NavigationInputKind.Home or NavigationInputKind.Back)
+            else if (HandleOperationWheelInput(input, item.At)) continue;
+            else if (HandleCompositionInput(input, item.At)) continue;
+            else if (input.Kind is NavigationInputKind.Home or NavigationInputKind.Back)
             {
+                SelectInputDisplay(input.ScreenAnchor, item.At);
                 gestures?.Accept(new(NavigationInputKind.Exit, PointD.Zero), item.At);
-                if (item.Input.Kind == NavigationInputKind.Home) session?.Home(item.At); else session?.Back(item.At);
+                if (input.Kind == NavigationInputKind.Home) session?.Home(item.At); else session?.Back(item.At);
             }
-            else if (item.Input.Kind == NavigationInputKind.CycleWindow)
+            else if (input.Kind == NavigationInputKind.CycleWindow)
             {
+                SelectInputDisplay(input.ScreenAnchor, item.At);
                 gestures?.End(item.At);
-                var steps = Math.Clamp(Math.Abs(item.Input.WheelDelta) / 120, 0, 12);
-                for (var step = 0; step < steps; step++) session?.CycleWindow(item.Input.WheelDelta < 0 ? 1 : -1, item.At, animate: overviewAnimation.Checked && System.Windows.SystemParameters.ClientAreaAnimation);
+                var steps = Math.Clamp(Math.Abs(input.WheelDelta) / 120, 0, 12);
+                for (var step = 0; step < steps; step++) session?.CycleWindow(input.WheelDelta < 0 ? 1 : -1, item.At, animate: overviewAnimation.Checked && System.Windows.SystemParameters.ClientAreaAnimation);
             }
-            else if (item.Input.Kind == NavigationInputKind.TogglePin) RequestPinToggle(item.Input.TargetWindow, item.Input.TargetIdentity, item.Input.TargetId);
-            else gestures?.Accept(item.Input, item.At);
+            else if (input.Kind == NavigationInputKind.TogglePin) RequestPinToggle(input.TargetWindow, input.TargetIdentity, input.TargetId);
+            else
+            {
+                if (input.Kind == NavigationInputKind.Exit && touchNavigation is not null && navigationState?.Touch != true) CloseTouchNavigation();
+                gestures?.Accept(RouteDisplayGesture(input, item.At), item.At);
+            }
         }
         session?.AdvanceCameraTransition(DateTimeOffset.UtcNow);
         gestures?.Tick(DateTimeOffset.UtcNow);
-        var cameraChanged = previousCamera != session?.Workspace.Camera.Position;
-        if (cameraChanged) lastNavigationFeedback = System.Diagnostics.Stopwatch.GetTimestamp();
+        var cameraChanged = previousCamera != session?.Workspace.Camera.Position || previousDisplay != session?.Workspace.ActiveDisplay;
+        if (cameraChanged) { lastNavigationFeedback = System.Diagnostics.Stopwatch.GetTimestamp(); RefreshCompositionView(); }
         UpdateNavigationFeedback();
         if (gestures?.NeedsFrame == true || session?.HasCameraTransition == true) navigationTimer.Start();
         else navigationTimer.Stop();
@@ -295,13 +316,48 @@ internal sealed partial class ManagedCanvasControl : UserControl
         if (runtimeBefore != NavigationRuntimeState()) RefreshState();
         else
         {
-            if (cameraChanged) { RefreshNavigationPresentation(); StatusChanged?.Invoke(); }
+            if (cameraChanged) { RefreshNavigationPresentation(); RefreshMirrors(); StatusChanged?.Invoke(); }
             SchedulePinToggle(); ScheduleOverview(); ScheduleOverviewPreparation();
         }
     }
 
-    private (CanvasSessionStatus? Status, string? Message, bool Pending, int Count, Guid? Active, bool Overview) NavigationRuntimeState()
-        => (session?.Status, session?.Message, session?.HasPending == true, session?.ManagedCount ?? 0, session?.ActiveWindowId, HasOverviewWork);
+    private bool SelectInputDisplay(PointD? anchor, DateTimeOffset now)
+    {
+        if (anchor is not { } physical || session?.DisplayAt(physical) is not { } target
+            || StringComparer.OrdinalIgnoreCase.Equals(target.Identity, session.Workspace.ActiveDisplay)) return true;
+        gestures?.End(now);
+        return session.SelectDisplay(target.Identity);
+    }
+
+    private NavigationInput RouteDisplayGesture(NavigationInput input, DateTimeOffset now)
+    {
+        var kind = input.Kind;
+        if (kind is NavigationInputKind.Wheel or NavigationInputKind.HorizontalWheel or NavigationInputKind.CameraDelta)
+            SelectInputDisplay(input.ScreenAnchor, now);
+        if (kind is NavigationInputKind.LeftDown or NavigationInputKind.RightDown)
+        {
+            if (canvasDragButtons == 0) SelectInputDisplay(input.ScreenAnchor, now);
+            canvasDragButtons |= kind == NavigationInputKind.LeftDown ? 1 : 2;
+        }
+        if (kind is NavigationInputKind.LeftUp or NavigationInputKind.RightUp)
+            canvasDragButtons &= kind == NavigationInputKind.LeftUp ? ~1 : ~2;
+        if (kind is NavigationInputKind.Exit or NavigationInputKind.Fault) canvasDragButtons = 0;
+        if (kind is NavigationInputKind.PanStart) SelectInputDisplay(input.ScreenAnchor ?? input.Position, now);
+        if (kind is NavigationInputKind.LeftDown or NavigationInputKind.RightDown or NavigationInputKind.Move
+            or NavigationInputKind.PanStart or NavigationInputKind.PanMove or NavigationInputKind.PanEnd)
+        {
+            var scale = (session?.ActiveDisplay.EffectiveDpi ?? 96) / 96d;
+            input = input with { Position = new PointD(input.Position.X / scale, input.Position.Y / scale) };
+        }
+        return input;
+    }
+
+    private (CanvasSessionStatus? Status, string? Message, bool Pending, int Count, Guid? Active, bool Overview, bool CameraTransition) NavigationRuntimeState()
+        => (session?.Status, session?.Message, session?.HasPending == true, session?.ManagedCount ?? 0, session?.ActiveWindowId,
+            HasOverviewWork, session?.HasCameraTransition == true);
+
+    private string InputFaultPauseReason => globalInput?.FirstInputFault is { } cause ? $"导航输入异常，已暂停恢复。{cause}"
+        : "导航输入异常，已暂停恢复。";
 
     private void MaintainInputHealth()
     {
@@ -315,23 +371,28 @@ internal sealed partial class ManagedCanvasControl : UserControl
 
     private void UpdateNavigationFeedback()
     {
-        var feedback = session?.IsRunning == true && !HasOverviewWork && touchNavigation is null && navigationState?.Crosshair != true
+        var feedback = session?.IsRunning == true && !HasOverviewWork && throwGesture is null
             && lastNavigationFeedback != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(lastNavigationFeedback).TotalMilliseconds < 900;
         feedbackTimer.Stop();
         if (feedback)
         {
-            hud ??= new(); if (!hud.Visible) hud.Present(inputOptions, preferredBindings);
+            hud ??= new();
+            var display = compositionFeedbackDisplay ?? session!.ActiveDisplay;
+            var area = display.WorkArea;
+            var screenName = display.IsPrimary ? "主屏" : "副屏";
+            hud.Present(inputOptions, preferredBindings, $"{screenName}  ·  {compositionFeedback ?? "移动视窗"}", new(area.Left, area.Top, area.Width, area.Height), display.EffectiveDpi);
             feedbackTimer.Interval = Math.Max(1, (int)Math.Ceiling(900 - System.Diagnostics.Stopwatch.GetElapsedTime(lastNavigationFeedback).TotalMilliseconds));
             feedbackTimer.Start();
         }
-        else hud?.Hide();
+        else { hud?.Hide(); compositionFeedback = null; compositionFeedbackDisplay = null; }
     }
 
     private IEnumerable<CanvasWindow> OverviewWindows()
     {
-        var admitted = lastSnapshot?.Entries.Where(entry => entry.Admission.IsAdmitted && entry.Id is not null)
+        if (session is not { IsRunning: true } owner) return [];
+        var admitted = lastSnapshot?.Entries.Where(owner.IsOverviewTarget)
             .Select(entry => entry.Id!.Value).ToHashSet() ?? [];
-        return session?.Workspace.Windows.Where(window => admitted.Contains(window.Id)).ToArray() ?? [];
+        return owner.Workspace.Windows.Where(window => admitted.Contains(window.Id)).ToArray();
     }
     private void RequestOverview(long capturedTimestamp = 0)
     {
@@ -346,6 +407,9 @@ internal sealed partial class ManagedCanvasControl : UserControl
         if (openingOverview) { openingCloseRequested = !openingCloseRequested; return; }
         if (overviewRequested) { overviewRequested = false; globalInput?.EndOverview(overviewInputSession); return; }
         if (session?.IsRunning != true) { notice = "请先开始画布管理，再打开空间总览。"; RefreshState(); return; }
+        globalInput?.SetApplicationWheelAvailable(false);
+        CloseTitleStacks();
+        CloseMirrors();
         notice = null;
         overviewRequestTimestamp = capturedTimestamp > 0 ? capturedTimestamp : System.Diagnostics.Stopwatch.GetTimestamp();
         overviewReceivedTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -364,21 +428,24 @@ internal sealed partial class ManagedCanvasControl : UserControl
     {
         if (lastSnapshot is null || layout is null) return [];
         var managedIds = OverviewWindows().Select(window => window.Id).ToHashSet();
-        return lastSnapshot.Entries.Where(entry => entry.Id is { } id && managedIds.Contains(id) && entry.Observation.Identity is not null)
+        return lastSnapshot.Entries.Where(entry => entry.Id is { } id && managedIds.Contains(id) && entry.Observation.Identity is not null
+            && !entry.Observation.IsMinimized)
             .Select(entry => new OverviewPreviewSource(entry.Id!.Value, entry.Observation.Identity!.Value,
                 entry.Observation.Bounds is { } bounds && layout.Monitors.Any(m => bounds.Position.X >= m.WorkArea.Left && bounds.Position.Y >= m.WorkArea.Top
                 && bounds.Right <= m.WorkArea.Right && bounds.Bottom <= m.WorkArea.Bottom), entry.Observation.Bounds)).ToArray();
     }
     private void ScheduleOverview()
     {
-        if (preparationDisposed || !overviewRequested || overviewScheduled || openingOverview || preparingOverviewHost || reading || session?.IsBusy == true || session?.HasPending == true || IsDisposed) return;
+        if (preparationDisposed || !overviewRequested || overviewScheduled || openingOverview || preparingOverviewHost || reading
+            || session is { IsBusy: true } or { HasPending: true } or { HasPageTransition: true } || IsDisposed) return;
         if (session?.IsRunning != true) { overviewRequested = false; globalInput?.EndOverview(overviewInputSession); return; }
         overviewScheduled = true;
         BeginInvoke(() => { overviewScheduled = false; OpenOverview(); });
     }
     private void OpenOverview()
     {
-        if (preparationDisposed || !overviewRequested || openingOverview || preparingOverviewHost || reading || session?.IsRunning != true || session.IsBusy || session.HasPending || layout is null) return;
+        if (preparationDisposed || !overviewRequested || openingOverview || preparingOverviewHost || reading || session?.IsRunning != true
+            || session.IsBusy || session.HasPending || session.HasPageTransition || layout is null) return;
         overviewRequested = false; openingOverview = true; openingCloseRequested = false;
         var openStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         var inputSession = overviewInputSession;
@@ -397,10 +464,14 @@ internal sealed partial class ManagedCanvasControl : UserControl
             if (FindForm() is not MainForm host) throw new InvalidOperationException("总览主窗口不可用。");
             var reconcileMs = System.Diagnostics.Stopwatch.GetElapsedTime(reconcileStarted).TotalMilliseconds;
             var constructionStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            var preparation = PreparationSnapshot(managed, host);
+            openOverviewAtlas = CreateCanvasOverviewAtlas(managed.Workspace,
+                layout.Monitors.OrderByDescending(monitor => monitor == managed.ActiveDisplay).ToArray(), OverviewWindows().ToArray());
+            var preparation = PreparationSnapshot(managed, host, openOverviewAtlas);
             var dialog = preparedOverview.Take(preparation) ?? CreateOverview(preparation);
             overview = dialog;
             dialog.SetInitialSelection(managed.ActiveWindowId ?? lastFocusedWindow);
+            dialog.SetPageCells(CompositionOverviewAreas());
+            dialog.SetTiling(CompositionOverviewTiles());
             dialog.SetOpenTimings(overviewRequestTimestamp, reconcileMs, System.Diagnostics.Stopwatch.GetElapsedTime(constructionStarted).TotalMilliseconds,
                 System.Diagnostics.Stopwatch.GetElapsedTime(overviewRequestTimestamp, overviewReceivedTimestamp).TotalMilliseconds,
                 System.Diagnostics.Stopwatch.GetElapsedTime(overviewReceivedTimestamp, openStarted).TotalMilliseconds);
@@ -427,6 +498,7 @@ internal sealed partial class ManagedCanvasControl : UserControl
                 openingOverview = false; openingCloseRequested = false;
                 hints.Active = true;
                 overview?.Dispose(); overview = null; focus?.Dispose(); managed.SuspendNavigation(false);
+                openOverviewAtlas = null;
                 if (!IsDisposed && !Disposing) { globalInput?.EndOverview(inputSession); RefreshState(); }
             }
         }
@@ -434,7 +506,7 @@ internal sealed partial class ManagedCanvasControl : UserControl
     private void FinishOverview(IOverviewPresenter dialog, ManagedCanvasSession managed, ForegroundWindowBookmark? focus, long inputSession)
     {
         if (!IsDisposed && !Disposing) hints.Active = true;
-        if (ReferenceEquals(overview, dialog)) overview = null;
+        if (ReferenceEquals(overview, dialog)) { overview = null; openOverviewAtlas = null; }
         // Release this host before focus/COM work can pump a new desktop Tab request.
         // The final cleanup is generation-scoped and cannot clear that newer request.
         if (!IsDisposed && !Disposing) globalInput?.EndOverview(inputSession);
@@ -444,16 +516,22 @@ internal sealed partial class ManagedCanvasControl : UserControl
         {
             if (IsDisposed || Disposing) return;
             if (!desktopTransitionPending && dialog.ConfirmedWorkspaceId is { } workspace && ReferenceEquals(session, managed) && managed.IsRunning)
-            { OpenWorkspace(workspace); }
+            {
+                OpenWorkspace(workspace, dialog.SelectedDisplayIdentity);
+            }
             else if (!desktopTransitionPending && dialog.ConfirmedCameraPosition is { } position && ReferenceEquals(session, managed) && managed.IsRunning)
             {
+                if (dialog.SelectedDisplayIdentity is { } display && !managed.SelectDisplay(display)) return;
                 if (!managed.NavigateWorkspace(position, DateTimeOffset.UtcNow, WindowEventListener.ForegroundWindow,
                     animate: overviewAnimation.Checked && System.Windows.SystemParameters.ClientAreaAnimation)) notice = managed.Message;
                 navigationTimer.Start();
             }
             else if (!desktopTransitionPending && dialog.ConfirmedTarget is { } selected && ReferenceEquals(session, managed) && managed.IsRunning)
             {
-                RefreshManagedSnapshot(managed);
+                if (dialog.SelectedDisplayIdentity is { } display && !managed.SelectDisplay(display)) return;
+                managed.SuspendNavigation(true);
+                try { managed.Observe(RefreshManagedSnapshot(managed), WindowEventListener.ForegroundWindow, DateTimeOffset.UtcNow); }
+                finally { managed.SuspendNavigation(false); }
                 if (!OverviewWindows().Any(window => window.Id == selected.Id))
                 { notice = "目标窗口已关闭或改变，未执行跳转。"; focus?.TryRestore(); }
                 else if (!managed.Focus(selected.Id, DateTimeOffset.UtcNow)) notice = managed.Message;
@@ -497,6 +575,7 @@ internal sealed partial class ManagedCanvasControl : UserControl
         admissionTimer.Stop();
         session = new(() => new RecoverySession(new JsonRecoveryJournalStore(journalPath), new WindowsRecoveryWindowPort()),
             new NativeWindowMotionPort(), current, bookmarks.Collection);
+        AttachCompositionSession(session);
         gestures = new(() => session.Workspace.Camera.Position,
             (position, now) => session.Navigate(position, now, recordHistory: false), session.Workspace.RecordNavigationOrigin);
         gestures.Options = inputOptions;
@@ -506,9 +585,10 @@ internal sealed partial class ManagedCanvasControl : UserControl
         preview.CameraPanRequested += delta =>
         {
             if (!session.IsRunning || reading || session.IsBusy) return;
-            gestures.Accept(new(delta.X != 0 ? NavigationInputKind.HorizontalWheel : NavigationInputKind.Wheel,
-                PointD.Zero, checked((int)(delta.X != 0 ? delta.X : -delta.Y))), DateTimeOffset.UtcNow);
-            navigationTimer.Start();
+            var pointer = Cursor.Position;
+            HandleCompositionInput(new(delta.X != 0 ? NavigationInputKind.HorizontalWheel : NavigationInputKind.Wheel,
+                PointD.Zero, checked((int)(delta.X != 0 ? delta.X : -delta.Y)), delta.X != 0,
+                ScreenAnchor: new PointD(pointer.X, pointer.Y)), DateTimeOffset.UtcNow);
         };
         ChromeTheme.Apply(preview); map.Controls.Add(preview); RefreshState();
     }
@@ -520,7 +600,11 @@ internal sealed partial class ManagedCanvasControl : UserControl
         UpdateFixedLaunches(snapshot);
         PruneFixedWindows(snapshot);
         DrainAdmissionHints(snapshot);
+        snapshot = ApplyNativeDragEvents(snapshot);
+        lastSnapshot = snapshot;
         session?.Observe(snapshot, foreground, DateTimeOffset.UtcNow);
+        if (session?.HasNativeDrag != true) HideDragOutline();
+        RememberLayoutForeground(snapshot, foreground);
         if (session?.ActiveWindowId is { } focused) lastFocusedWindow = focused;
         RefreshState();
     }
@@ -537,10 +621,14 @@ internal sealed partial class ManagedCanvasControl : UserControl
             UpdateFixedLaunches(snapshot);
             PruneFixedWindows(snapshot);
             var exclusions = AutomaticExclusions;
-            var entries = snapshot.Entries.Where(entry => ManagedCanvasSession.Unsupported(entry, layout) is null
+            var entries = snapshot.Entries.Where(entry => session.StartupUnsupported(entry) is null
                 && entry.Observation.Identity is { } identity && !exclusions.Contains(identity)).ToArray();
             session.Start(entries, DateTimeOffset.UtcNow, skipUnavailable: true);
-            if (session.IsRunning) ResetAutomaticAdmission(snapshot);
+            if (session.IsRunning)
+            {
+                ResetAutomaticAdmission(snapshot);
+                RememberLayoutForeground(snapshot, WindowEventListener.ForegroundWindow);
+            }
             preview?.FitToContent();
         }
         catch (Exception exception) when (Expected(exception)) { notice = $"接管未完成：{exception.Message}"; }
@@ -593,6 +681,12 @@ internal sealed partial class ManagedCanvasControl : UserControl
         try { Observe(catalog.Inspect(), WindowEventListener.ForegroundWindow); }
         catch (Exception exception) when (Expected(exception)) { notice = exception.Message; RefreshState(); }
     }
+    private void ActOnPointerDisplay(Action action) => Act(() =>
+    {
+        var pointer = Cursor.Position;
+        if (SelectInputDisplay(new PointD(pointer.X, pointer.Y), DateTimeOffset.UtcNow)) action();
+    });
+
     private void Act(Action action)
     {
         lastCanvasInput = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -607,7 +701,7 @@ internal sealed partial class ManagedCanvasControl : UserControl
         button.Click += (_, _) => Act(action); toolbar.Controls.Add(button);
     }
     internal void Pause(string reason = "已暂停并恢复原始位置；再次开始可恢复画布布局。")
-    { CancelWorkspaceRestore(); CancelLaunchStart(); CloseTouchNavigation(discard: true, refresh: false); InvalidateOverviewPreparation(); notice = null; overviewRequested = false; overview?.CancelOverview(); gestures?.Cancel(); verify.Stop(); session?.Pause(reason); RefreshState(); }
+    { CancelWorkspaceRestore(); CancelLaunchStart(); CloseTouchNavigation(discard: true, refresh: false); InvalidateOverviewPreparation(); notice = null; overviewRequested = false; overview?.CancelOverview(); gestures?.Cancel(); CancelOperationWheel(); verify.Stop(); nativeDragEvents.Clear(); HideDragOutline(); HideThrowPresentation(); canvasDragButtons = 0; session?.Pause(reason); RefreshState(); }
     private void RefreshState()
     {
         ConfigurePointerScreens();
@@ -618,20 +712,28 @@ internal sealed partial class ManagedCanvasControl : UserControl
         if (lastSnapshot is not null) RenderCandidates(lastSnapshot);
         UpdateAdmissionState();
         var available = CanCaptureGlobalInput;
+        globalInput?.SetApplicationWheelAvailable(available && overview is null && !overviewRequested && !openingOverview
+            && session?.CanAcceptCameraNavigation == true);
+        RefreshCompositionState(available);
         if (globalInput is not null && (inputAvailable != available || globalInput.State.Available != available))
         { inputAvailable = available; globalInput.SetAvailable(available); }
         if (!running) { navigationTimer.Stop(); feedbackTimer.Stop(); hud?.Hide(); gestures?.Cancel(); }
-        overview?.UpdateWindows(OverviewWindows(), running, session?.Message ?? "");
+        overview?.UpdateWindows(PresentedOverviewWindows(), running, session?.Message ?? "");
         overview?.SetPreviewSources(OverviewPreviewSources());
         candidates.Enabled = !reading && overview is null && !externalRecoveryRunning && !desktopTransitionPending;
-        start.Enabled = !running && !externalRecoveryRunning && !desktopTransitionPending && (layout is not null || recoveryAttention);
+        start.Enabled = !running && !externalRecoveryRunning && !desktopTransitionPending && (layout?.SupportsCanvas == true || recoveryAttention);
         start.Text = recoveryAttention ? "恢复" : "开始";
         start.AccessibleName = recoveryAttention ? "恢复窗口" : "开始画布";
         start.Visible = !running; pause.Visible = running; pause.Enabled = running;
         commandDeck.SetRunning(running && !reading && !desktopTransitionPending && layout is not null);
+        var tiling = session is { } manager ? CurrentTiling(manager, manager.ActiveDisplay)?.Region : null;
+        commandDeck.PresentState(running, recoveryAttention, session?.Workspace.Paging ?? lastSavedPaging, CanArrange,
+            tiling?.Enabled == true, tiling is { Enabled: true } && tiling.Strategy != AutomaticTilingStrategy.RecursiveHalves);
+        layoutButton.Enabled = CanArrange;
         selector.Visible = selector.Parent != this;
         if (running && session!.HasPending && !desktopTransitionPending) verify.Start(); else verify.Stop();
         RefreshNavigationPresentation();
+        RefreshMirrors();
         StatusChanged?.Invoke();
         SchedulePinToggle();
         ScheduleOverview();
@@ -642,8 +744,9 @@ internal sealed partial class ManagedCanvasControl : UserControl
         if (preview is not null) { preview.ActiveWindowId = session?.ActiveWindowId; if (preview.Visible) preview.Invalidate(); }
         var running = session?.IsRunning == true;
         var attention = recoveryAttention ? "待恢复 · 点击“恢复”处理旧会话记录，完成后再开始画布。"
-            : displayFailure ?? notice ?? (session?.Status is CanvasSessionStatus.RecoveryRequired or CanvasSessionStatus.Paused ? session.Message : null) ?? environmentWarning ?? preferences.Warning;
-        var text = attention ?? (running ? $"画布 {session?.ManagedCount ?? 0} · 便签 {fixedWindows.Count} · 桌面空白处移动视角" : "开始后接管所有可用窗口 · 便签保持独立");
+            : displayFailure ?? notice ?? (session?.Status is CanvasSessionStatus.RecoveryRequired or CanvasSessionStatus.Paused ? session.Message : null)
+                ?? tilingWarning ?? environmentWarning ?? preferences.Warning;
+        var text = attention ?? (running ? $"画布 {session?.ManagedCount ?? 0} · 便签 {fixedWindows.Count} · Ctrl＋Alt＋滚轮移动视角" : "开始后接管所有可用窗口 · 便签保持独立");
         if (status.Text != text) { status.Text = text; status.FitText(attention is null ? 42 : 0); }
         var camera = session?.Workspace.Camera;
         var state = session?.Status switch { CanvasSessionStatus.Running => "管理中", CanvasSessionStatus.Paused => "已暂停", CanvasSessionStatus.RecoveryRequired => "待恢复", _ => "未开始" };
@@ -662,7 +765,7 @@ internal sealed partial class ManagedCanvasControl : UserControl
         var bookmark = bookmarks.Collection.Items.FirstOrDefault(entry => entry.Id == id);
         if (bookmark is null) return "标签已不存在。";
         var accepted = false;
-        Act(() => accepted = session!.NavigateWorkspace(bookmark.CameraPosition, DateTimeOffset.UtcNow, WindowEventListener.ForegroundWindow,
+        ActOnPointerDisplay(() => accepted = session!.NavigateWorkspace(bookmark.CameraPosition, DateTimeOffset.UtcNow, WindowEventListener.ForegroundWindow,
             animate: overviewAnimation.Checked && System.Windows.SystemParameters.ClientAreaAnimation));
         if (accepted) navigationTimer.Start();
         return accepted ? $"已请求移至“{bookmark.Name}” ({bookmark.CameraPosition.X:G12}, {bookmark.CameraPosition.Y:G12})；窗口布局保持。" : notice ?? session!.Message;
@@ -673,12 +776,13 @@ internal sealed partial class ManagedCanvasControl : UserControl
         Keys.Back => Key(() => session?.Back(DateTimeOffset.UtcNow)),
         _ => false
     };
-    private bool Key(Action action) { if (session?.IsRunning != true) return false; Act(action); return true; }
+    private bool Key(Action action) { if (session?.IsRunning != true) return false; ActOnPointerDisplay(action); return true; }
     private static bool Expected(Exception exception) => exception is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException
         or Win32Exception or ArgumentException or OverflowException;
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { DisposeWorkspaceRestore(); CancelLaunchStart(); launchTimer.Dispose(); inputHealthTimer.Dispose(); feedbackTimer.Dispose(); }
+        if (disposing) { DisposeOperationWheel(); DisposeComposition(); }
+        if (disposing) { DisposeWorkspaceRestore(); CancelLaunchStart(); launchTimer.Dispose(); inputHealthTimer.Dispose(); feedbackTimer.Dispose(); nativeDragTimer.Dispose(); nativeDropOutline?.Dispose(); CloseTitleStacks(); CloseMirrors(); }
         if (disposing) { DisposeInputStatus(); CloseTouchNavigation(discard: true, refresh: false); DisposePinControls(); DisposeOverviewPreparation(); overviewRequested = false; overview?.CancelOverview(); moreMenu.Dispose(); hints.Dispose(); admissionTimer.Dispose(); navigationTimer.Dispose(); globalInput?.Dispose(); crosshairOverlay?.Dispose(); hud?.Dispose(); gestures?.Cancel(); verify.Dispose(); session?.Dispose(); }
         base.Dispose(disposing);
     }

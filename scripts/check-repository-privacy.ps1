@@ -19,7 +19,7 @@ try {
     }
     $files = @(git -c core.quotepath=false ls-files)
     if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect tracked paths.' }
-    $forbidden = '(?i)(^|/)(\.local|artifacts|bin|obj)/|\.(pdb|dmp|log|zip|pem|pfx|p12)$|(^|/)\.env(?:\.|$)|(^|/)(recovery|bookmarks|preferences)\.json$'
+    $forbidden = '(?i)(^|/)(\.local|artifacts|bin|obj)/|\.(pdb|dmp|log|zip|pem|pfx|p12)$|(^|/)\.env(?:\.|$)|(^|/)(recovery|bookmarks|preferences|settings|window-groups|tiling)\.json(?:\.lock)?$'
     $sensitive = @(
         '\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b',
         '\b(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-(?:proj-)?[A-Za-z0-9_-]{30,})\b',

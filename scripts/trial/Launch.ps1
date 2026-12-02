@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet('App', 'NativeOverview', 'FormOverview', 'Probe', 'Recover', 'Inspect')][string]$Mode = 'App',
     [string]$JournalPath
 )
@@ -10,6 +10,11 @@ function Quote-NativeArgument([string]$Value) {
 }
 
 $consoleMode = $Mode -in @('Recover', 'Inspect')
+$brand = '斐波那契构图'
+$caption = if ($consoleMode) { "$brand · 恢复中心" } else { $brand }
+if (![Console]::IsOutputRedirected) {
+    try { [Console]::Title = $caption } catch [System.IO.IOException], [System.PlatformNotSupportedException] { }
+}
 $executable = if ($consoleMode) { 'BorderlessFlatWindow.Recovery.exe' } elseif ($Mode -eq 'Probe') { 'BorderlessFlatWindow.Probe.exe' } else { 'BorderlessFlatWindow.App.exe' }
 $process = $null
 try {
@@ -53,14 +58,14 @@ try {
     }
     $result = $process.ExitCode
     if ($result -ne 0 -and !($consoleMode -and $result -eq 2)) {
-        [Console]::Error.WriteLine("Borderless could not start or complete this operation (exit $result).")
+        [Console]::Error.WriteLine("$brand could not start or complete this operation (exit $result).")
         if ($result -eq 1 -and $consoleMode) { [Console]::Error.WriteLine('Read the recovery error above and deployment.md. Keep pending recovery records for retry.') }
         elseif ($selfContained) { [Console]::Error.WriteLine('Extract the complete portable ZIP again. See deployment.md and the recovery instructions.') }
         else { [Console]::Error.WriteLine('This package needs .NET 10 Windows Desktop Runtime x64. Use the portable package or install the Desktop Runtime: https://dotnet.microsoft.com/download/dotnet/10.0') }
     }
     exit $result
 } catch {
-    [Console]::Error.WriteLine($_.Exception.Message)
+    [Console]::Error.WriteLine("$($brand) · $($_.Exception.Message)")
     [Console]::Error.WriteLine('See deployment.md. Keep any pending recovery journal until windows have been restored.')
     exit 1
 } finally { if ($null -ne $process) { $process.Dispose() } }

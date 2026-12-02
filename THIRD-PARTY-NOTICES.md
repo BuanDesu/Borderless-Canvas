@@ -4,6 +4,7 @@
 
 | 组件 | 来源与版本 | 随包原文 |
 | --- | --- | --- |
+| Material Color Utilities | Celebi 量化与 HCT 使用 [C# 移植版本 3bb6ff7](https://github.com/albi005/MaterialColorUtilities/tree/3bb6ff74dfb0c689906446f0ee8d0a359be4b2cf)。种子评分与 Tonal Spot 角色色参照官方 TypeScript 0.3.0 | `Assets/Licenses/MaterialColorUtilities-Apache-2.0.txt`、`Assets/Licenses/MaterialColorUtilities-NOTICE.txt` |
 | Fusion Pixel 简中字体 | [上游](https://github.com/TakWolf/fusion-pixel-font)，2026.10.16，未修改嵌入；SHA-256 见原 NOTICE | `Assets/Licenses/FusionPixel/NOTICE.md`、`OFL.txt` 及 `LICENSES/`，含上游来源字体的条款 |
 | .NET 本机 apphost 与分发组件 | Microsoft .NET SDK 生成；SDK 版本记录在 manifest | `licenses/dotnet-distribution/LICENSE.txt`、`ThirdPartyNotices.txt` 从实际构建 SDK 分发根目录原样复制；另保留 .NET Foundation MIT 原文 `MIT-LICENSE.TXT` |
 | 自包含 .NET / Windows Desktop 运行时 | 仅便携版包含；具体框架及补丁版本见 manifest 的 `bundledFrameworks` | `licenses/microsoft.netcore.app.runtime.win-x64/<version>/` 与 `licenses/microsoft.windowsdesktop.app.runtime.win-x64/<version>/`，从相同版本的官方 NuGet 运行时包复制 LICENSE 与存在的 THIRD-PARTY-NOTICES |

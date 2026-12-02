@@ -44,8 +44,12 @@ internal sealed partial class ManagedCanvasControl
         workspaceRestorer = new(new WorkspaceUiPort(new WorkspacePort(this), port));
         port.Move("A", new(new(primary.Left + 380, primary.Top + 220), new(420, 300))); Observe(fixtureCatalog.Current, 0);
         OpenWorkspace(saved.Id); OpenWorkspace(saved.Id);
+        if (queuedWorkspace != saved.Id || queuedWorkspaceDisplay != session.ActiveDisplay.Identity)
+            throw new InvalidOperationException("Pending external placement discarded the workspace request or its display.");
+        session.Observe(fixtureCatalog.Current, 0, DateTimeOffset.UtcNow.AddMilliseconds(200));
+        AdvanceWorkspaceRestore();
         if (!WorkspaceRestoring || !session.NavigationSuspended || CanCaptureGlobalInput || admissionTimer.Enabled)
-            throw new InvalidOperationException("Workspace recovery failed to gate input/admission or lost its in-progress state.");
+            throw new InvalidOperationException($"Workspace restore gate: active={WorkspaceRestoring}, suspended={session.NavigationSuspended}, input={CanCaptureGlobalInput}, admission={admissionTimer.Enabled}, session={session.Status}; {session.Message}");
         for (var i = 0; i < 10 && WorkspaceRestoring; i++) { Observe(fixtureCatalog.Current, 0); AdvanceWorkspaceRestore(); }
         if (WorkspaceRestoring || workspaceRestoreTimer.Enabled || session.NavigationSuspended || port.Starts != 0 || workspaceProgress?.Visible != true)
             throw new InvalidOperationException("Existing-window UI recovery did not settle or created instances.");

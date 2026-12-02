@@ -29,7 +29,7 @@ public sealed partial class GlobalNavigationInput
     private bool IsTouchReceiver(nint handle) => touchReceivers.Any(receiver => receiver.Handle == handle);
     private void FocusTouchReceiver()
     {
-        if (!nativeInput || !touchEnabled || !available || overviewOpen || MenuActive() || Down(1) || Down(2) || Down(4) || Down(5) || Down(6)
+        if (!nativeInput || !touchEnabled || !available || overviewOpen || !WheelChord || MenuActive() || Down(1) || Down(2) || Down(4) || Down(5) || Down(6)
             || !GetPointer(out var point)) return;
         var receiver = touchReceivers.FirstOrDefault(receiver => point.X >= receiver.Bounds.Left && point.X < receiver.Bounds.Right
             && point.Y >= receiver.Bounds.Top && point.Y < receiver.Bounds.Bottom) ?? touchReceivers.FirstOrDefault();
@@ -61,12 +61,16 @@ public sealed partial class GlobalNavigationInput
                 Volatile.Write(ref touchRouteStatus, "等待输入");
                 Volatile.Write(ref touchFocusStatus, "等待接收");
                 if (nativeInput) foreach (var area in touchAreas)
-                    touchReceivers.Add(new(area, ReceiveTouchWheel, () =>
+                {
+                    var receiver = new TouchWheelReceiver(area, ReceiveTouchWheel, () =>
                     {
                         touchUnexpectedButtons++; Post(() => Leave("触控接收器意外收到按钮，已退出并释放接收层。"));
-                    }, buttonObserved: ObserveTouchReceiverButton));
+                    }, buttonObserved: ObserveTouchReceiverButton);
+                    receiver.SetPassThrough(true);
+                    touchReceivers.Add(receiver);
+                }
                 touchReceiverForeground = ForegroundWindow;
-                Publish(true, State.Registered, State.Hotkey, "触控导航 · 两指纵横滚动移动画布；单击和拖动交给应用；Esc 退出。");
+                Publish(true, State.Registered, State.Hotkey, "触控导航 · Ctrl+Alt+双指滚动平移，加 Shift 横移；Esc 退出。");
                 completion.SetResult(true);
             }
             catch (Exception error) { Leave("触控接收器未能启动。" + error.Message); completion.SetException(error); }
@@ -79,36 +83,11 @@ public sealed partial class GlobalNavigationInput
         if (message == 0x205) touchRightWindowUp++;
         if (message == 0x7B) touchContextWindow++;
     }
-    private bool RouteTouchWheel(NavigationInputKind kind, MouseInput input)
-    {
-        if (kind is not (NavigationInputKind.Wheel or NavigationInputKind.HorizontalWheel)) return false;
-        var rejection = !available ? "未启用" : overviewOpen ? "总览打开" : MenuActive() ? "菜单打开" : !TouchTarget(input.Point) ? "目标不在接收区" : null;
-        if (rejection is not null) { Volatile.Write(ref touchRouteStatus, rejection); cycleWheel.Reset(); return false; }
-        var horizontal = kind == NavigationInputKind.HorizontalWheel;
-        var shift = !horizontal && Down(0x10); var control = !horizontal && Down(0x11);
-        var delta = (int)unchecked((short)(input.Data >> 16));
-        if (!QueueTouchWheel(kind, delta, shift, control)) { Volatile.Write(ref touchRouteStatus, "轴已禁用"); return false; }
-        Volatile.Write(ref touchRouteStatus, "已接管");
-        touchHookPackets++; return true;
-    }
-    private bool QueueTouchWheel(NavigationInputKind kind, int delta, bool shift, bool control)
-    {
-        var horizontal = kind == NavigationInputKind.HorizontalWheel;
-        if (!control && (horizontal || shift ? !gate.Options.HorizontalWheel : !gate.Options.VerticalWheel)) { cycleWheel.Reset(); return false; }
-        if (control) delta = cycleWheel.Add(delta, InputTime) * 120; else cycleWheel.Reset();
-        if (delta != 0)
-        {
-            if (horizontal || shift) touchHorizontalPackets++; else touchVerticalPackets++;
-            Queue(new(control ? NavigationInputKind.CycleWindow : kind, PointD.Zero, delta, shift));
-        }
-        return true;
-    }
     private void ReceiveTouchWheel(uint message, nuint wParam)
     {
-        if (!touchEnabled || !available || overviewOpen || MenuActive()) { cycleWheel.Reset(); return; }
-        var horizontal = message == 0x20E;
-        if (QueueTouchWheel(horizontal ? NavigationInputKind.HorizontalWheel : NavigationInputKind.Wheel,
-            unchecked((short)(wParam >> 16)), !horizontal && (wParam & 4) != 0, !horizontal && (wParam & 8) != 0)) touchWindowPackets++;
+        if (touchEnabled && GetPointer(out var point)
+            && QueueCanvasWheel(point, unchecked((short)(wParam >> 16)), message == 0x20E, Down(0x10) || (wParam & 4) != 0))
+            touchWindowPackets++;
     }
     private void TouchButtonPassThrough(NavigationInputKind kind)
     {
@@ -129,7 +108,27 @@ public sealed partial class GlobalNavigationInput
             var inside = touchAreas.Any(area => sample.X >= area.Left && sample.X < area.Right && sample.Y >= area.Top && sample.Y < area.Bottom);
             Volatile.Write(ref touchReceiverStatus, $"接收层 {touchReceivers.Count} · 边界匹配 {touchReceivers.All(receiver => receiver.BoundsMatch)} · 光标在区域 {inside} · 命中接收层 {IsTouchReceiver(GetAncestor(WindowFromPoint(sample), 2))}");
         }
-        if (!touchEnabled || touchReceivers.Count == 0 || InputTime < touchPassThroughUntil || MenuActive()
+        if (!touchEnabled || touchReceivers.Count == 0) return;
+        SetTouchWheelCapture(WheelChord);
+    }
+    private void RefreshTouchWheelChord(uint key, bool up)
+    {
+        if (touchReceivers.Count == 0) return;
+        var control = key is 0x11 or 0xA2 or 0xA3 ? !up : Down(0x11);
+        var alt = key is 0x12 or 0xA4 or 0xA5 ? !up : Down(0x12);
+        var windows = key is 0x5B or 0x5C ? !up : Down(0x5B) || Down(0x5C);
+        if (key is 0x11 or 0xA2 or 0xA3 or 0x12 or 0xA4 or 0xA5 or 0x5B or 0x5C)
+            SetTouchWheelCapture(control && alt && !windows);
+    }
+    private void SetTouchWheelCapture(bool chord)
+    {
+        if (!chord || !available || Volatile.Read(ref applicationWheelAllowed) == 0 || overviewOpen || MenuActive())
+        {
+            foreach (var receiver in touchReceivers) receiver.SetPassThrough(true);
+            RestoreTouchFocus();
+            return;
+        }
+        if (InputTime < touchPassThroughUntil
             || Down(1) || Down(2) || Down(4) || Down(5) || Down(6)) return;
         var foreground = ForegroundWindow;
         if (nativeInput && touchReceivers.Any(receiver => receiver.Visible))
@@ -145,16 +144,17 @@ public sealed partial class GlobalNavigationInput
     }
     private void DisposeTouchReceivers()
     {
+        RestoreTouchFocus();
+        foreach (var receiver in touchReceivers) receiver.Dispose(); touchReceivers.Clear();
+        touchPassThroughUntil = 0; touchReceiverForeground = 0;
+    }
+    private void RestoreTouchFocus()
+    {
         // Restore only while our receiver still owns foreground. An application
         // chosen by a real click keeps its focus throughout mode exit.
         try { if (nativeInput && IsTouchReceiver(ForegroundWindow)) touchReturnFocus?.TryRestore(); }
         catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or COMException) { }
-        finally
-        {
-            touchReturnFocus?.Dispose(); touchReturnFocus = null;
-            foreach (var receiver in touchReceivers) receiver.Dispose(); touchReceivers.Clear();
-            touchPassThroughUntil = 0; touchReceiverForeground = 0;
-        }
+        finally { touchReturnFocus?.Dispose(); touchReturnFocus = null; }
     }
     private bool TouchTarget(Point point)
     {

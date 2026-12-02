@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Text.Json;
 using BorderlessFlatWindow.Application.Discovery;
 using BorderlessFlatWindow.Application.Overview;
+using BorderlessFlatWindow.Application.Preferences;
+using BorderlessFlatWindow.Core.Appearance;
 using BorderlessFlatWindow.Core.Canvas;
 using BorderlessFlatWindow.Core.Geometry;
 using BorderlessFlatWindow.Presentation;
@@ -15,11 +17,12 @@ namespace BorderlessFlatWindow.App;
 /// <summary>Opt-in native thumbnail/scene load measurement; never captures the desktop or injects input.</summary>
 internal static class OverviewLoadBenchmark
 {
-    internal static int Run(string output)
+    internal static int Run(string output, bool simple)
     {
         if (File.Exists(output)) throw new IOException("Choose a new report path; existing measurements are preserved.");
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         using var process = Process.GetCurrentProcess();
+        ChromeTheme.SetPalette(MonetPalette.FromSeed(0xff549a95, dark: !simple));
         var foreground = WindowEventListener.ForegroundWindow;
         var warming = Stopwatch.StartNew(); SpatialOverviewScene.WarmUp(); var warmup = warming.Elapsed.TotalMilliseconds;
         var results = new List<object>();
@@ -62,7 +65,7 @@ internal static class OverviewLoadBenchmark
         var report = new
         {
             SchemaVersion = 1, Scope = "Own native sources and production retained scene; no desktop input/capture",
-            DesktopCaptured = false, InputInjected = false, WarmupMs = warmup,
+            DesktopCaptured = false, InputInjected = false, Theme = simple ? "Light" : "Dark", WarmupMs = warmup,
             ForegroundUnchanged = foreground == WindowEventListener.ForegroundWindow,
             OsBuild = Environment.OSVersion.Version.Build, Tier = CompositionSurface.RenderingTier, Results = results
         };
@@ -84,12 +87,11 @@ internal static class OverviewLoadBenchmark
         var bounds = Screen.PrimaryScreen!.WorkingArea;
         var size = new Size(Math.Min(1920, bounds.Width), Math.Min(1080, bounds.Height));
         using var host = new FixtureForm { ClientSize = size, Location = bounds.Location, Text = "BFW overview load fixture" };
-        using var scene = new SpatialOverviewScene(model, camera.Position, camera.ViewportSize, [camera.Bounds], ChromeTheme.Candy, synthetic: true) { Dock = DockStyle.Fill };
+        using var scene = new SpatialOverviewScene(model, camera.Position, camera.ViewportSize, [camera.Bounds], ChromeTheme.Accents,
+            synthetic: true, simple: true, palettes: [ChromeTheme.MainPalette]) { Dock = DockStyle.Fill };
         host.Controls.Add(scene); _ = host.Handle; _ = scene.Handle;
         var constructMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds - modelMs;
-        using var background = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-        using (var graphics = Graphics.FromImage(background)) graphics.Clear(Color.FromArgb(213, 220, 245));
-        var uploading = Stopwatch.GetTimestamp(); scene.SetBackdrop(background); scene.SetWallpaper(background);
+        var uploading = Stopwatch.GetTimestamp();
         var uploadMs = Stopwatch.GetElapsedTime(uploading).TotalMilliseconds;
         scene.SetWorkspaces([new(null, "原点", PointD.Zero), new(Guid.NewGuid(), "切片", new(640, 320)), new(Guid.NewGuid(), "空视窗", new(1e6, 1e6))]);
         var identities = windows.Select((window, i) => (window.Id, Identity: new NativeWindowIdentity(sources[i].Handle, (uint)Environment.ProcessId, process.StartTime.ToFileTimeUtc()))).ToDictionary(p => p.Id, p => p.Identity);
@@ -144,7 +146,7 @@ internal static class OverviewLoadBenchmark
         var releaseMs = Stopwatch.GetElapsedTime(closing).TotalMilliseconds;
         if (timeout || frames < 2 || previews.ResourceCount != 0 || port.Active != 0 || enabled && (nativeCount < sources.Count || missing != 0)
             || !enabled && nativeCount != 0) throw new InvalidOperationException($"Overview load fixture failed: timeout={timeout}, frames={frames}, native={nativeCount}, missing={missing}, active={port.Active}.");
-        scene.Dispose(); background.Dispose();
+        scene.Dispose();
         process.Refresh(); gaps.Sort(); callbackMs.Sort();
         return new
         {
@@ -171,7 +173,7 @@ internal static class OverviewLoadBenchmark
     {
         internal SourceForm(int index) { Text = "BFW load source " + (index + 1); ClientSize = new(400, 260); BackColor = Color.FromArgb(160 + index % 80, 160 + index * 7 % 80, 160 + index * 11 % 80); }
     }
-    private sealed class MeasuredPort(IOverviewPreviewPort inner) : IOverviewPreviewPort
+    internal sealed class MeasuredPort(IOverviewPreviewPort inner) : IOverviewPreviewPort
     {
         internal int Active, Peak, Created, Released, Updates;
         internal double CreateMs, UpdateMs;

@@ -6,6 +6,16 @@ using BorderlessFlatWindow.Application.Overview;
 using BorderlessFlatWindow.Core.Canvas;
 using BorderlessFlatWindow.Core.Geometry;
 using BorderlessFlatWindow.Presentation;
+using System.Windows;
+using System.Windows.Automation;
+using Key = System.Windows.Input.Key;
+using Keyboard = System.Windows.Input.Keyboard;
+using KeyboardNavigation = System.Windows.Input.KeyboardNavigation;
+using KeyboardNavigationMode = System.Windows.Input.KeyboardNavigationMode;
+using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+using Point = System.Drawing.Point;
+using Size = System.Drawing.Size;
+using VisualTreeHelper = System.Windows.Media.VisualTreeHelper;
 
 namespace BorderlessFlatWindow.App;
 
@@ -21,6 +31,7 @@ internal static class OverviewSceneCheck
         CheckHiddenPreparation(output);
         CheckVisualClock();
         CheckFormLifecycle();
+        CheckWorkspaceCommands();
         CheckCancelledPresentation(output);
         var privacyCamera = new Camera2D(PointD.Zero, new(800, 600));
         var privacyModel = new SpatialOverviewSession([], privacyCamera, new(800, 600));
@@ -87,6 +98,87 @@ internal static class OverviewSceneCheck
             gaps.Sort(); results.Add(new { size.Width, size.Height, Dpi = scene.DeviceDpi, Tier = CompositionSurface.RenderingTier, WarmupMs = warmupMs, CreatedMs = createdMs, ReadyMs = readyMs, Frames = frames, Reversals = phase, GapP95Ms = gaps[(int)Math.Ceiling(gaps.Count * .95) - 1], GapMaxMs = gaps.Max(), DesktopCaptured = false });
         }
         File.WriteAllText(output, JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true })); return 0;
+    }
+    private static void CheckWorkspaceCommands()
+    {
+        var camera = new Camera2D(PointD.Zero, new(960, 720));
+        var id = Guid.NewGuid();
+        var target = new PointD(300, -150);
+        foreach (var simple in new[] { true, false })
+        {
+            var model = new SpatialOverviewSession([], camera, camera.ViewportSize);
+            using var form = new CheckForm { ClientSize = new(960, 720), ShowInTaskbar = false };
+            using var scene = new SpatialOverviewScene(model, camera.Position, camera.ViewportSize, [camera.Bounds],
+                [Color.Indigo, Color.MediumPurple, Color.HotPink, Color.Turquoise], synthetic: true, simple: simple) { Dock = DockStyle.Fill };
+            form.Controls.Add(scene);
+            _ = scene.Handle;
+            scene.SetWorkspaces([new(id, "常用视角", target)]);
+            scene.EnsureLayout();
+            scene.Seek(1);
+            var visual = (DependencyObject)scene.Child;
+            var workspace = Find(visual, "工作区 常用视角");
+            var save = Find(visual, "保存窗口布局");
+            var manage = Find(visual, "管理工作区");
+            if (KeyboardNavigation.GetTabNavigation(VisualTreeHelper.GetChild(visual, 0)) != KeyboardNavigationMode.Cycle
+                || !new[] { workspace, save, manage }.All(element => element.Focusable && KeyboardNavigation.GetIsTabStop(element)))
+                throw new InvalidOperationException("A workspace action is absent from keyboard focus traversal.");
+            PointD? requested = null;
+            Guid? context = null;
+            var saved = 0;
+            var managed = 0;
+            var commands = new List<Keys>();
+            scene.WorkspaceRequested += position => requested = position;
+            scene.WorkspaceMenuRequested += (workspaceId, _) => context = workspaceId;
+            scene.SaveRequested += () => saved++;
+            scene.ManageRequested += () => managed++;
+            scene.Command += keys => { commands.Add(keys); return keys is Keys.Tab or Keys.Enter; };
+            if (!Send(workspace, Key.Enter) || requested != target)
+                throw new InvalidOperationException("Enter did not select the focused workspace.");
+            requested = null;
+            if (!Send(workspace, Key.Space) || requested != target || !Send(workspace, Key.Apps) || context != id)
+                throw new InvalidOperationException("Space or the menu key bypassed the focused workspace.");
+            if (!Send(save, Key.Enter) || saved != 1 || !Send(manage, Key.Enter) || managed != 1)
+                throw new InvalidOperationException("Enter bypassed workspace toolbar actions.");
+            _ = Send(workspace, Key.F6);
+            if (!Send(workspace, Key.Tab) || !commands.SequenceEqual([Keys.Space, Keys.Apps, Keys.Tab]))
+                throw new InvalidOperationException("Workspace focus changed Tab handling or sent Enter to map selection.");
+            Guid? opened = null;
+            requested = null;
+            scene.WorkspaceOpenRequested += key => opened = key;
+            if (!Send(workspace, Key.Enter) || opened != id || requested is not null)
+                throw new InvalidOperationException("Keyboard restore used the legacy camera event instead of the workspace ID.");
+            opened = null;
+            var click = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice,
+                Environment.TickCount, System.Windows.Input.MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonDownEvent };
+            workspace.RaiseEvent(click);
+            if (!click.Handled || opened != id || requested is not null)
+                throw new InvalidOperationException("Workspace click did not request the same stable workspace ID.");
+        }
+        Console.WriteLine("PASS Both overview themes route keyboard and mouse workspace commands with stable IDs while preserving Tab");
+
+        static UIElement Find(DependencyObject node, string name)
+        {
+            return Descendants(node).OfType<UIElement>().Single(element => AutomationProperties.GetName(element) == name);
+        }
+        static IEnumerable<DependencyObject> Descendants(DependencyObject node)
+        {
+            yield return node;
+            for (var index = 0; index < VisualTreeHelper.GetChildrenCount(node); index++)
+                foreach (var child in Descendants(VisualTreeHelper.GetChild(node, index)))
+                    yield return child;
+        }
+        static bool Send(UIElement element, Key key)
+        {
+            var source = PresentationSource.FromVisual(element) ?? throw new InvalidOperationException("Workspace fixture has no input source.");
+            var args = new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            element.RaiseEvent(args);
+            if (!args.Handled)
+            {
+                args.RoutedEvent = Keyboard.KeyDownEvent;
+                element.RaiseEvent(args);
+            }
+            return args.Handled;
+        }
     }
     private static void CheckFormLifecycle()
     {
