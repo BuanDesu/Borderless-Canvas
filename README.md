@@ -6,7 +6,7 @@
 
 ## 下载和启动
 
-1. 打开 [Windows x64 便携试用版下载页](https://github.com/BuanDesu/Borderless-Canvas/releases/tag/v0.1.0-preview.6)，下载 **`BorderlessCanvas-0.1.0-preview.6-win-x64-portable.zip`** 和同名 `.sha256` 校验文件。
+1. 打开 [Windows x64 便携试用版下载页](https://github.com/BuanDesu/Borderless-Canvas/releases)，选择最新发布，并下载 **`BorderlessCanvas-*-win-x64-portable.zip`** 和同名 `.sha256` 校验文件。
 2. 将 ZIP 完整解压到一个新文件夹，双击 **`Start.cmd`**。包内已带 .NET 运行环境，无需安装 SDK 或 .NET。
 3. 保留所有文件在一起。`Source code` 归档是开发源码，不能代替便携程序。
 
@@ -23,7 +23,7 @@ cd Borderless-Canvas
 .\scripts\run.ps1
 ```
 
-需要自行制作便携包时，参见[部署说明](docs/deployment.md)。下文的 `Start.cmd`、`Recover.cmd` 等入口适用于完整解压的便携包。下文介绍 preview.7 源码的操作。已发布的 preview.6 便携版请参阅[对应版本的指南](https://github.com/BuanDesu/Borderless-Canvas/blob/v0.1.0-preview.6/docs/trial-guide.zh-CN.md)。
+需要自行制作便携包时，参见[部署说明](docs/deployment.md)。下文的 `Start.cmd`、`Recover.cmd` 等入口适用于完整解压的便携包。下文介绍 preview.7。使用 preview.6 的读者请参阅[对应版本的指南](https://github.com/BuanDesu/Borderless-Canvas/blob/v0.1.0-preview.6/docs/trial-guide.zh-CN.md)。
 
 ## 第一次使用
 
