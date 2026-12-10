@@ -17,12 +17,12 @@ internal static partial class ManagedCanvasChecks
     {
         check("Real managed batch preserves world layout, native size, foreground and shell positions", PanAndShell);
         check("Real parked windows focus by moving the whole camera and recover on pause/resume", FocusAndResume);
-        check("A real native window refusing a deferred position triggers bounded recovery", RefusedMove);
+        check("A real native window refusing a deferred position recovers independently", RefusedMove);
         check("A real owned dialog pauses management and restores its parked owner", Popup);
         check("Cross-process stalled UI does not block batch submission and late requests cannot defeat recovery", HungChild);
         check("Persisted label jumps use native camera movement while rename and deletion leave windows unchanged", BookmarkNavigation);
         check("A real late window joins an active camera without moving existing windows and restores on pause", LateWindow);
-        check("A late native window refusing its planned position pauses and recovers the full group", LateRefused);
+        check("A late native window refusing its planned position recovers without moving managed windows", LateRefused);
         check("Native region arrangement and undo preserve other windows, camera history, foreground and recovery", Arrangement);
         check("Native refused arrangement restores the entire group and clears undo", ArrangementRefused);
         check("Native layouts resize and undo at the current camera; pause restores pre-ownership sizes", ResizeLayout);
@@ -376,23 +376,47 @@ internal static partial class ManagedCanvasChecks
     }
     private static void LateRefused()
     {
-        using var h = new Harness(); h.Session.Pan(new(200, 100), DateTimeOffset.UtcNow); h.Settle();
+        using var h = new Harness();
+        Require(h.Session.Pan(new(200, 100), DateTimeOffset.UtcNow), h.Session.Message);
+        h.Settle();
+        var managed = h.Session.ManagedIds.ToHashSet();
+        var a = h.A.Bounds; var b = h.B.Bounds; var camera = h.Session.Workspace.Camera;
         using var late = new Fixture("BFW runtime refusing C", 200) { RejectMoves = true }; late.Show();
         PumpUntil(() => { h.Catalog.Inspect(); return h.Catalog.Current.AdmittedWindows.Any(window => window.Handle == late.Handle); });
         var original = late.Bounds; var now = DateTimeOffset.UtcNow;
         var entry = h.Catalog.Current.Entries.Single(item => item.Observation.Handle == late.Handle);
-        Require(h.Session.AddWindows([entry], now), h.Session.Message); h.Tick(now.AddMilliseconds(1700));
-        Require(!h.Session.IsRunning && h.A.Bounds == h.OriginalA && h.B.Bounds == h.OriginalB && late.Bounds == original,
-            "Refused late movement left a partially moved group.");
-        late.RejectMoves = false;
+        Require(h.Session.AddWindows([entry], now), h.Session.Message);
+        Require(h.Session.HasPending && h.Session.ManagedIds.Contains(entry.Id!.Value), "Refusing window never entered pending placement.");
+        h.Tick(now.AddMilliseconds(1700));
+        Require(h.Session.IsRunning && !h.Session.HasPending && managed.SetEquals(h.Session.ManagedIds)
+            && h.Session.Workspace.Camera == camera && h.A.Bounds == a && h.B.Bounds == b && late.Bounds == original,
+            "Late refusal failed to restore the refusing window independently.");
+        CheckRecoveryEntries(h.JournalPath, 2);
+        h.Session.Pause();
+        Require(h.A.Bounds == h.OriginalA && h.B.Bounds == h.OriginalB && late.Bounds == original, "Pause failed to restore existing members.");
+        CheckRecoveryEntries(h.JournalPath, 0);
     }
     private static void RefusedMove()
     {
         using var h = new Harness(); h.B.RejectMoves = true;
+        var a = h.Catalog.Current.Entries.Single(entry => entry.Observation.Handle == h.A.Handle).Id!.Value;
+        var camera = h.Session.Workspace.Camera.Position;
         var now = DateTimeOffset.UtcNow;
-        h.Session.Pan(new(300, 0), now); h.Tick(now.AddMilliseconds(1700));
-        Require(!h.Session.IsRunning && h.A.Bounds == h.OriginalA && h.B.Bounds == h.OriginalB, "Refused movement left a partial layout.");
-        h.B.RejectMoves = false;
+        Require(h.Session.Pan(new(100, 40), now) && h.Session.HasPending, h.Session.Message);
+        h.Tick(now.AddMilliseconds(1700));
+        Require(h.Session.IsRunning && !h.Session.HasPending && h.Session.ManagedIds.SequenceEqual([a])
+            && h.Session.Workspace.Camera.Position == camera + new PointD(100, 40)
+            && h.A.Location == h.OriginalA.Location - new Size(100, 40) && h.A.Size == h.OriginalA.Size
+            && h.B.Bounds == h.OriginalB, "Refused movement failed to restore the refusing window independently.");
+        CheckRecoveryEntries(h.JournalPath, 1);
+        h.Session.Pause();
+        Require(h.A.Bounds == h.OriginalA && h.B.Bounds == h.OriginalB, "Pause failed to restore the remaining member.");
+        CheckRecoveryEntries(h.JournalPath, 0);
+    }
+    private static void CheckRecoveryEntries(string journalPath, int count)
+    {
+        using var journal = System.Text.Json.JsonDocument.Parse(File.ReadAllText(journalPath));
+        Require(journal.RootElement.GetProperty("Entries").GetArrayLength() == count, "Unexpected durable recovery ownership.");
     }
     private static void Popup()
     {
